@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDate};
 
-use crate::task::{self, Parsed, Priority};
+use crate::task::{self, Parsed, Priority, Status};
 
 pub const DEFAULT_PROJECT: &str = "General";
 
 /// Sottocartella di un progetto che contiene le note.
 pub const NOTES_DIR: &str = "NOTES";
+
+/// Tag che mette un task nella coda di lavoro degli agenti AI (maiuscole indifferenti).
+pub const AI_TAG: &str = "AI";
 
 /// Come eliminare un file o una cartella. In produzione: Cestino di macOS.
 pub type Deleter = fn(&Path) -> Result<(), String>;
@@ -52,6 +55,62 @@ pub struct TaskEntry {
     pub depends_on: Vec<PathBuf>,
     /// Nota (file in `NOTES/`): niente spunta, priorità né requisiti.
     pub note: bool,
+    /// Stato di lavorazione AI (`status:`); `None` per note e task illeggibili.
+    pub status: Option<Status>,
+}
+
+/// Gruppo di un task nel pannello, nell'ordine di visualizzazione.
+/// Le note hanno un gruppo a parte, gestito dall'interfaccia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    High,
+    Medium,
+    Low,
+    /// Tag AI, nessuno stato: in attesa di un agente.
+    AiQueue,
+    /// `status: working`.
+    AiWorking,
+    /// `status: review` o `failed`: tocca all'umano.
+    Review,
+    Completed,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Medium => "MEDIUM",
+            Self::Low => "LOW",
+            Self::AiQueue => "CODA AI",
+            Self::AiWorking => "IN LAVORAZIONE",
+            Self::Review => "DA TESTARE",
+            Self::Completed => "COMPLETATI",
+        }
+    }
+}
+
+impl TaskEntry {
+    /// Ha il tag `AI` (maiuscole indifferenti).
+    pub fn is_ai(&self) -> bool {
+        self.tags.iter().any(|t| t.eq_ignore_ascii_case(AI_TAG))
+    }
+
+    /// `completed` vince su `status`, che vince sul tag AI, che vince sulla priorità.
+    pub fn group(&self) -> Group {
+        if self.completed {
+            return Group::Completed;
+        }
+        match self.status {
+            Some(Status::Working) => Group::AiWorking,
+            Some(Status::Review | Status::Failed) => Group::Review,
+            None if self.is_ai() => Group::AiQueue,
+            None => match self.priority {
+                Priority::High => Group::High,
+                Priority::Medium => Group::Medium,
+                Priority::Low => Group::Low,
+            },
+        }
+    }
 }
 
 pub struct Store {
@@ -93,18 +152,19 @@ impl Store {
         Ok(out)
     }
 
-    /// Task di un progetto: prima gli aperti per priorità (HIGH, MEDIUM, LOW), poi i completati;
-    /// a parità, per `created` e poi per path.
+    /// Task di un progetto per gruppo (vedi `Group`), poi per priorità, `created` e path;
+    /// tra i completati la priorità non conta.
     pub fn tasks(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
         let mut out: Vec<TaskEntry> = md_files(project)?.iter().map(|p| load_task(p)).collect();
         out.sort_by_key(|t| {
+            let group = t.group();
             // Tra i completati la priorità non conta.
-            let rank = if t.completed {
+            let rank = if group == Group::Completed {
                 Priority::Medium
             } else {
                 t.priority
             };
-            (t.completed, rank, t.created, t.path.clone())
+            (group, rank, t.created, t.path.clone())
         });
         Ok(out)
     }
@@ -213,6 +273,51 @@ impl Store {
         let content = fs::read_to_string(path).map_err(io_err(path))?;
         let meta = fs::metadata(path).ok();
         let updated = task::set_title(&content, title, &file_stem(path), file_date(meta.as_ref()))?;
+        write_atomic(path, &updated)
+    }
+
+    /// Aggiunge `tag` se manca, altrimenti lo toglie (con qualunque maiuscola), riscrivendo `tags:`.
+    pub fn toggle_tag(&self, path: &Path, tag: &str) -> Result<(), StoreError> {
+        self.edit(path, |content, title, created| {
+            let Parsed::Valid(meta) = task::parse_meta(content) else {
+                return Err(task::EditError::InvalidFrontmatter);
+            };
+            let had = meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+            let mut tags: Vec<String> = meta
+                .tags
+                .into_iter()
+                .filter(|t| !t.eq_ignore_ascii_case(tag))
+                .collect();
+            if !had {
+                tags.push(tag.to_string());
+            }
+            task::set_tags(content, &tags, title, created)
+        })
+    }
+
+    /// Imposta o svuota `status:`, con scrittura atomica.
+    pub fn set_status(&self, path: &Path, status: Option<Status>) -> Result<(), StoreError> {
+        self.edit(path, |content, title, created| {
+            task::set_status(content, status, title, created)
+        })
+    }
+
+    /// Imposta `ai_branch:`, con scrittura atomica.
+    pub fn set_ai_branch(&self, path: &Path, branch: &str) -> Result<(), StoreError> {
+        self.edit(path, |content, title, created| {
+            task::set_ai_branch(content, branch, title, created)
+        })
+    }
+
+    /// Legge il file, applica `f(contenuto, titolo di fallback, data di fallback)` e riscrive.
+    fn edit(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&str, &str, NaiveDate) -> Result<String, task::EditError>,
+    ) -> Result<(), StoreError> {
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        let meta = fs::metadata(path).ok();
+        let updated = f(&content, &file_stem(path), file_date(meta.as_ref()))?;
         write_atomic(path, &updated)
     }
 
@@ -334,6 +439,7 @@ fn load_task(path: &Path) -> TaskEntry {
             invalid: false,
             depends_on: resolve_deps(&path, &m.depends_on),
             note: false,
+            status: m.status,
             path,
         },
         Parsed::Invalid => TaskEntry {
@@ -345,6 +451,7 @@ fn load_task(path: &Path) -> TaskEntry {
             invalid: true,
             depends_on: Vec::new(),
             note: false,
+            status: None,
             path,
         },
     }
@@ -357,6 +464,7 @@ fn load_note(path: &Path) -> TaskEntry {
         priority: Priority::Medium,
         depends_on: Vec::new(),
         note: true,
+        status: None,
         ..load_task(path)
     }
 }
@@ -787,5 +895,109 @@ mod tests {
             store.set_priority(&rotto, task::Priority::High),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
+    }
+
+    #[test]
+    fn ai_groups_sit_between_low_and_completed() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let g = root.join("General");
+        write(
+            &g.join("basso.md"),
+            "---\ntitle: basso\npriority: low\n---\n",
+        );
+        write(
+            &g.join("coda.md"),
+            "---\ntitle: coda\ntags: [ai]\npriority: high\n---\n",
+        );
+        write(
+            &g.join("lavoro.md"),
+            "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n",
+        );
+        write(
+            &g.join("testare.md"),
+            "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n",
+        );
+        write(
+            &g.join("fallito.md"),
+            "---\ntitle: fallito\ncreated: 2026-01-01\ntags: [AI]\nstatus: failed\n---\n",
+        );
+        write(
+            &g.join("approvato.md"),
+            "---\ntitle: approvato\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
+        );
+        let tasks = test_store(root).tasks(&g).unwrap();
+        assert_eq!(
+            titles(&tasks),
+            vec![
+                "comprare le crocchette",
+                "rotto",
+                "basso",
+                "coda",
+                "lavoro",
+                "fallito",
+                "testare",
+                "approvato",
+                "comprare un gatto",
+            ]
+        );
+        let groups: Vec<Group> = tasks.iter().map(TaskEntry::group).collect();
+        assert_eq!(
+            groups,
+            vec![
+                Group::Medium,
+                Group::Medium,
+                Group::Low,
+                Group::AiQueue,
+                Group::AiWorking,
+                Group::Review,
+                Group::Review,
+                Group::Completed,
+                Group::Completed,
+            ]
+        );
+        assert_eq!(tasks[4].status, Some(Status::Working));
+        assert!(tasks[3].is_ai() && !tasks[0].is_ai());
+    }
+
+    #[test]
+    fn toggle_tag_adds_and_removes_ai_case_insensitively() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        let store = test_store(dir.path());
+        store.toggle_tag(&a, AI_TAG).unwrap();
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("tags: [gatto, AI]\n"));
+        fs::write(&a, "---\ntitle: x\ntags: [ai, gatto]\n---\n").unwrap();
+        store.toggle_tag(&a, AI_TAG).unwrap();
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntitle: x\ntags: [gatto]\n---\n"
+        );
+        let rotto = dir.path().join("General/rotto.md");
+        assert!(matches!(
+            store.toggle_tag(&rotto, AI_TAG),
+            Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
+        ));
+    }
+
+    #[test]
+    fn set_status_and_ai_branch_write_their_lines() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        let store = test_store(dir.path());
+        store.set_status(&a, Some(Status::Working)).unwrap();
+        store.set_ai_branch(&a, "ai/a").unwrap();
+        let content = fs::read_to_string(&a).unwrap();
+        assert!(
+            content.ends_with("status: working\nai_branch: ai/a\n---\n"),
+            "{content}"
+        );
+        let tasks = store.tasks(&dir.path().join("General")).unwrap();
+        assert_eq!(
+            tasks.iter().find(|t| t.path == a).unwrap().status,
+            Some(Status::Working)
+        );
     }
 }

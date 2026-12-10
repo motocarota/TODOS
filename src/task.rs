@@ -405,6 +405,9 @@ pub fn set_tags(
     fallback_title: &str,
     fallback_created: NaiveDate,
 ) -> Result<String, EditError> {
+    if !tags_rewritable(content) {
+        return Err(EditError::UnsafeEdit);
+    }
     let items: Vec<String> = tags.iter().map(|t| flow_item(t)).collect();
     let line = format!("tags: [{}]", items.join(", "));
     set_field(
@@ -415,6 +418,30 @@ pub fn set_tags(
         fallback_created,
         |m| m.tags == tags,
     )
+}
+
+/// Il valore attuale di `tags:` si riscrive senza perdere niente: assente, vuoto, testo, o lista
+/// di testi (senza spazi ai bordi), numeri e booleani. Il resto (un numero da solo, una mappa,
+/// elementi vuoti o annidati) letto come tag andrebbe perso. Il YAML non valido lo segnala
+/// `set_field`.
+fn tags_rewritable(content: &str) -> bool {
+    let Some(fm) = locate_frontmatter(content) else {
+        return true;
+    };
+    let Ok(Value::Mapping(map)) =
+        serde_yaml_ng::from_str::<Value>(&content[fm.yaml_start..fm.close_start])
+    else {
+        return true;
+    };
+    match map.get("tags") {
+        None | Some(Value::Null | Value::String(_)) => true,
+        Some(Value::Sequence(items)) => items.iter().all(|v| match v {
+            Value::String(s) => !s.is_empty() && s.trim() == s,
+            Value::Number(_) | Value::Bool(_) => true,
+            _ => false,
+        }),
+        Some(_) => false,
+    }
 }
 
 /// Elemento di una lista YAML su una riga: così com'è se fatto solo di lettere, cifre, `_` e `-`
@@ -951,5 +978,36 @@ mod tests {
             set_tags(original, &tags, "f", d(2026, 1, 1)),
             Err(EditError::UnsafeEdit)
         );
+    }
+
+    #[test]
+    fn set_tags_refuses_tag_values_it_would_lose() {
+        let tags = vec!["AI".to_string()];
+        for original in [
+            "---\ntags: 2026\n---\n",
+            "---\ntags: true\n---\n",
+            "---\ntags: {a: 1}\n---\n",
+            "---\ntags: [a, ~]\n---\n",
+            "---\ntags: [a, [b]]\n---\n",
+            "---\ntags: [' a']\n---\n",
+            "---\ntags: [a, '']\n---\n",
+        ] {
+            assert_eq!(
+                set_tags(original, &tags, "f", d(2026, 1, 1)),
+                Err(EditError::UnsafeEdit),
+                "{original:?}"
+            );
+        }
+        for original in [
+            "---\ntitle: T\n---\n",
+            "---\ntags:\n---\n",
+            "---\ntags: a, b\n---\n",
+            "---\ntags: [a, 2026, true]\n---\n",
+        ] {
+            assert!(
+                set_tags(original, &tags, "f", d(2026, 1, 1)).is_ok(),
+                "{original:?}"
+            );
+        }
     }
 }

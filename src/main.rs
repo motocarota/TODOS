@@ -1,1 +1,125 @@
-fn main() {}
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use chrono::{Local, NaiveDate};
+use notify_debouncer_mini::notify::RecursiveMode;
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult};
+use ratatui::crossterm::event::{self as term, Event as TermEvent, KeyEvent};
+
+use todos::app::{App, Opener};
+use todos::store::Store;
+use todos::ui;
+
+struct SublimeOpener;
+
+impl Opener for SublimeOpener {
+    fn open(&self, path: &Path) -> Result<(), String> {
+        let output = Command::new("open")
+            .args(["-a", "Sublime Text"])
+            .arg(path)
+            .output()
+            .map_err(|e| format!("Impossibile aprire Sublime Text: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Impossibile aprire Sublime Text: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+}
+
+enum Event {
+    Key(KeyEvent),
+    Fs,
+    Redraw,
+}
+
+fn root_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("TODOS_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".TODOS"))
+}
+
+fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+fn main() -> ExitCode {
+    let Some(root) = root_dir() else {
+        eprintln!("todos: variabile HOME non impostata");
+        return ExitCode::FAILURE;
+    };
+    let store = Store::new(root.clone());
+    if let Err(e) = store.init() {
+        eprintln!("todos: impossibile creare {}: {e}", root.display());
+        return ExitCode::FAILURE;
+    }
+    match run(store, &root) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("todos: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(store, Box::new(SublimeOpener), today);
+
+    // Il watcher non è essenziale: se non parte, l'app funziona lo stesso senza ricarica automatica.
+    let fs_tx = tx.clone();
+    let _debouncer = match new_debouncer(Duration::from_millis(200), move |res: DebounceEventResult| {
+        if res.is_ok() {
+            let _ = fs_tx.send(Event::Fs);
+        }
+    }) {
+        Ok(mut debouncer) => match debouncer.watcher().watch(root, RecursiveMode::Recursive) {
+            Ok(()) => Some(debouncer),
+            Err(e) => {
+                app.status = Some(format!("Ricarica automatica non disponibile: {e}"));
+                None
+            }
+        },
+        Err(e) => {
+            app.status = Some(format!("Ricarica automatica non disponibile: {e}"));
+            None
+        }
+    };
+
+    // Raw mode + alternate screen + panic hook che ripristina il terminale.
+    let mut terminal = ratatui::try_init()?;
+
+    thread::spawn(move || loop {
+        let event = match term::read() {
+            Ok(TermEvent::Key(key)) => Event::Key(key),
+            Ok(TermEvent::Resize(..)) => Event::Redraw,
+            Ok(_) => continue,
+            Err(_) => break,
+        };
+        if tx.send(event).is_err() {
+            break;
+        }
+    });
+
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        while !app.should_quit {
+            terminal.draw(|frame| ui::render(frame, &app))?;
+            match rx.recv()? {
+                Event::Key(key) => app.handle_key(key),
+                Event::Fs => app.reload(),
+                Event::Redraw => {}
+            }
+        }
+        Ok(())
+    })();
+    ratatui::restore();
+    result
+}

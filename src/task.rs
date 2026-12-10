@@ -150,6 +150,65 @@ fn completed_line(completed: Option<NaiveDate>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditError {
+    #[error("⚠ YAML non valido: correggi il file in Sublime prima di spuntarlo")]
+    InvalidFrontmatter,
+    #[error("non riesco a modificare `completed:` senza rischiare di rovinare il file")]
+    UnsafeEdit,
+}
+
+/// Imposta (`Some(data)`) o svuota (`None`) `completed:` modificando solo quella riga.
+/// `fallback_title` e `fallback_created` servono solo se il file non ha frontmatter:
+/// in quel caso il frontmatter viene aggiunto in testa e il corpo resta invariato.
+pub fn set_completed(
+    content: &str,
+    completed: Option<NaiveDate>,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let updated = match locate_frontmatter(content) {
+        None => {
+            let mut out = render_frontmatter(fallback_title, fallback_created, completed, "\n");
+            out.push_str(content);
+            out
+        }
+        Some(fm) => {
+            if parse_meta(content) == Parsed::Invalid {
+                return Err(EditError::InvalidFrontmatter);
+            }
+            replace_completed_line(content, &fm, completed)
+        }
+    };
+    // Rete di sicurezza: il risultato deve rileggersi con lo stato richiesto.
+    match parse_meta(&updated) {
+        Parsed::Valid(meta) if meta.completed == completed.is_some() => Ok(updated),
+        _ => Err(EditError::UnsafeEdit),
+    }
+}
+
+fn replace_completed_line(content: &str, fm: &Frontmatter, completed: Option<NaiveDate>) -> String {
+    let new_line = completed_line(completed);
+    let yaml = &content[fm.yaml_start..fm.close_start];
+    let mut out = String::with_capacity(content.len() + new_line.len() + 2);
+    match lines_with_offsets(yaml).find(|(_, line)| line.starts_with("completed:")) {
+        Some((offset, line)) => {
+            let start = fm.yaml_start + offset;
+            let end = start + line.trim_end_matches(['\r', '\n']).len();
+            out.push_str(&content[..start]);
+            out.push_str(&new_line);
+            out.push_str(&content[end..]);
+        }
+        None => {
+            out.push_str(&content[..fm.close_start]);
+            out.push_str(&new_line);
+            out.push_str(fm.eol);
+            out.push_str(&content[fm.close_start..]);
+        }
+    }
+    out
+}
+
 /// Serializza una stringa come scalare YAML su una riga, con le virgolette se servono.
 fn yaml_scalar(s: &str) -> String {
     serde_yaml_ng::to_string(s)
@@ -267,5 +326,60 @@ mod tests {
         assert_eq!(slugify("  --  "), None);
         assert_eq!(slugify("!!!"), None);
         assert_eq!(slugify(""), None);
+    }
+
+    const TODAY: (i32, u32, u32) = (2026, 12, 10);
+
+    fn today() -> NaiveDate {
+        d(TODAY.0, TODAY.1, TODAY.2)
+    }
+
+    fn set(content: &str, done: bool) -> Result<String, EditError> {
+        set_completed(content, done.then(today), "fallback", d(2026, 1, 1))
+    }
+
+    #[test]
+    fn toggle_only_touches_completed_line() {
+        let original = "---\n# nota\ntitle: Torta\ncompleted:\npriorita: alta\ntags: [a]\n---\n\ncorpo *libero*\n";
+        let done = set(original, true).unwrap();
+        assert_eq!(done, original.replace("completed:\n", "completed: 2026-12-10\n"));
+        assert_eq!(set(&done, false).unwrap(), original);
+    }
+
+    #[test]
+    fn toggle_preserves_crlf_and_extra_fields() {
+        let original = "---\r\ntitle: x\r\ncompleted:\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n";
+        let done = set(original, true).unwrap();
+        assert_eq!(done, "---\r\ntitle: x\r\ncompleted: 2026-12-10\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n");
+        assert_eq!(set(&done, false).unwrap(), original);
+    }
+
+    #[test]
+    fn missing_completed_line_is_inserted_before_closing_fence() {
+        let done = set("---\ntitle: x\n---\ncorpo\n", true).unwrap();
+        assert_eq!(done, "---\ntitle: x\ncompleted: 2026-12-10\n---\ncorpo\n");
+        let done = set("---\n---\n", true).unwrap();
+        assert_eq!(done, "---\ncompleted: 2026-12-10\n---\n");
+    }
+
+    #[test]
+    fn file_without_frontmatter_gets_one_and_keeps_body() {
+        let done = set("comprare:\n- latte\n", true).unwrap();
+        assert_eq!(
+            done,
+            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted: 2026-12-10\ntags: []\n---\ncomprare:\n- latte\n"
+        );
+    }
+
+    #[test]
+    fn invalid_frontmatter_is_refused() {
+        assert_eq!(set("---\ntitle: [x\n---\n", true), Err(EditError::InvalidFrontmatter));
+    }
+
+    #[test]
+    fn multiline_completed_value_is_refused_not_corrupted() {
+        // `completed:` seguito da una lista su più righe: svuotare solo la prima riga
+        // non toglie la spunta, quindi la rete di sicurezza deve rifiutare la modifica.
+        assert_eq!(set("---\ncompleted:\n  - x\n---\n", false), Err(EditError::UnsafeEdit));
     }
 }

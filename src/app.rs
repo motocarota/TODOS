@@ -1,4 +1,4 @@
-//! Stato della TUI e gestione dei tasti. Niente terminale: testabile con eventi finti.
+//! TUI state and key handling. No terminal: testable with fake events.
 
 use std::path::{Path, PathBuf};
 
@@ -9,23 +9,22 @@ use crate::store::{ProjectSummary, Store, StoreError, TaskEntry, AI_ASSIGNEE};
 use crate::task::ListField;
 use crate::tree::{self, TaskRow};
 
-const INVALID_YAML: &str =
-    "⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app";
-const NOTE_NOT_TASK: &str = "Le note non si completano e non hanno priorità né sottotask";
+const INVALID_YAML: &str = "⚠ invalid YAML: fix the file in Sublime before editing it from the app";
+const NOTE_NOT_TASK: &str = "Notes can't be completed and have no priority or subtasks";
 
-/// Apre un file in un editor esterno. In produzione: Sublime Text.
+/// Opens a file in an external editor. In production: Sublime Text.
 pub trait Opener {
     fn open(&self, path: &Path) -> Result<(), String>;
 }
 
-/// Cosa fa `y` nella conferma.
+/// What `y` does in the confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAction {
-    /// Sposta `target` nel Cestino.
+    /// Moves `target` to the Trash.
     Delete,
 }
 
-/// Pannello che riceve i tasti. `l`/`→` va avanti (Progetti → Task → Anteprima), `h`/`←` torna indietro.
+/// Panel that receives the keys. `l`/`→` moves forward (Projects → Tasks → Preview), `h`/`←` goes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Projects,
@@ -37,14 +36,14 @@ pub enum Focus {
 pub enum InputKind {
     Project,
     Task,
-    /// Sottotask (`N`): il nuovo task dipende dal file `parent`, che ha titolo `title`.
+    /// Subtask (`N`): the new task depends on the `parent` file, whose title is `title`.
     Subtask {
         parent: PathBuf,
         title: String,
     },
-    /// Nota (`A`): file nella sottocartella `NOTES` del progetto.
+    /// Note (`A`): file in the project's `NOTES` subfolder.
     Note,
-    /// Rinomina (`r`) il task nel file `path`: cambia solo `title:`, non il nome del file.
+    /// Renames (`r`) the task in the `path` file: changes only `title:`, not the file name.
     Rename {
         path: PathBuf,
     },
@@ -72,14 +71,14 @@ pub struct App {
     pub mode: Mode,
     pub projects: Vec<ProjectSummary>,
     pub project_sel: usize,
-    /// Righe del pannello task: i task visibili (già filtrati se `hide_completed`) ad albero,
-    /// con i requisiti annidati sotto chi li richiede. Un task può comparire più volte.
-    /// Le note (se non `hide_notes`) stanno a livello 0 tra i task aperti e i completati.
+    /// Rows of the task panel: the visible tasks (already filtered if `hide_completed`) as a tree,
+    /// with dependents nested under their requirements. A task may appear more than once.
+    /// Notes (unless `hide_notes`) sit at level 0 between open and completed tasks.
     pub tasks: Vec<TaskRow>,
     pub task_sel: usize,
-    /// Contenuto grezzo del task selezionato; `None` se non c'è nessun task.
+    /// Raw content of the selected task; `None` if there is no task.
     pub preview: Option<String>,
-    /// Prima riga visibile dell'anteprima. Torna a 0 quando cambia il task selezionato.
+    /// First visible line of the preview. Resets to 0 when the selected task changes.
     pub preview_scroll: u16,
     preview_path: Option<PathBuf>,
     pub hide_completed: bool,
@@ -112,8 +111,8 @@ impl App {
         app
     }
 
-    /// Ricarica dal disco tenendo selezionati lo stesso progetto e lo stesso task (per path).
-    /// Non tocca `mode`.
+    /// Reloads from disk keeping the same project and the same task (by path) selected.
+    /// Doesn't touch `mode`.
     pub fn reload(&mut self) {
         let project = self.selected_project().map(|p| p.path.clone());
         let task = self.selected_task().map(|t| t.path.clone());
@@ -128,8 +127,8 @@ impl App {
         self.tasks.get(self.task_sel).map(|r| &r.task)
     }
 
-    /// Testo incollato (bracketed paste): entra nel campo di input come testo, mai come tasti.
-    /// A capo e tab diventano spazi; fuori dalla modalità input viene ignorato.
+    /// Pasted text (bracketed paste): goes into the input field as text, never as keys.
+    /// Newlines and tabs become spaces; outside input mode it is ignored.
     pub fn handle_paste(&mut self, text: &str) {
         if let Mode::Input { buffer, .. } = &mut self.mode {
             let cleaned = text
@@ -244,7 +243,7 @@ impl App {
         }
     }
 
-    /// Crea il progetto o il task. In caso di errore l'input resta aperto con il testo digitato.
+    /// Creates the project or the task. On error the input stays open with the typed text.
     fn submit(&mut self, kind: InputKind, buffer: String) {
         let result = match &kind {
             InputKind::Project => self.store.create_project(&buffer).map(|p| (Some(p), None)),
@@ -266,7 +265,7 @@ impl App {
                 };
                 let created = self.store.create_note(&project, &buffer, (self.clock)());
                 if created.is_ok() {
-                    // La nota appena creata deve vedersi, anche se le note erano nascoste.
+                    // The newly created note must be visible, even if notes were hidden.
                     self.hide_notes = false;
                 }
                 created.map(|n| (Some(project), Some(n)))
@@ -289,13 +288,13 @@ impl App {
 
     fn handle_confirm(&mut self, target: &Path, action: ConfirmAction, code: KeyCode) {
         if !matches!(code, KeyCode::Char('y' | 'Y')) {
-            self.status = Some("Annullato".into());
+            self.status = Some("Cancelled".into());
             return;
         }
         match action {
             ConfirmAction::Delete => match self.store.delete(target) {
                 Ok(()) => {
-                    self.status = Some("Spostato nel Cestino".into());
+                    self.status = Some("Moved to the Trash".into());
                     self.reload();
                 }
                 Err(e) => self.status = Some(e.to_string()),
@@ -303,7 +302,7 @@ impl App {
         }
     }
 
-    /// Apre l'input già riempito con il titolo attuale.
+    /// Opens the input pre-filled with the current title.
     fn start_rename(&mut self) {
         let Some(t) = self.selected_task() else {
             return;
@@ -325,13 +324,13 @@ impl App {
             Focus::Projects => self.selected_project().map(|p| {
                 (
                     p.path.clone(),
-                    format!("Spostare \"{}\" e {} task nel Cestino?", p.name, p.total),
+                    format!("Move \"{}\" and {} task(s) to the Trash?", p.name, p.total),
                 )
             }),
             Focus::Tasks | Focus::Preview => self.selected_task().map(|t| {
                 (
                     t.path.clone(),
-                    format!("Spostare \"{}\" nel Cestino?", t.title),
+                    format!("Move \"{}\" to the Trash?", t.title),
                 )
             }),
         };
@@ -366,8 +365,8 @@ impl App {
         }
     }
 
-    /// Dall'elenco task il cursore resta sulla stessa riga, così si possono spuntare più task di fila.
-    /// Dall'anteprima invece segue il task, perché si sta leggendo proprio quel file.
+    /// From the task list the cursor stays on the same row, so several tasks can be checked in a row.
+    /// From the preview it follows the task instead, because that very file is being read.
     fn toggle_selected(&mut self) {
         let Some(t) = self.selected_task() else {
             return;
@@ -391,7 +390,7 @@ impl App {
         }
     }
 
-    /// MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task, così si può premere `p` più volte di fila.
+    /// MEDIUM → HIGH → LOW → MEDIUM. The cursor follows the task, so `p` can be pressed several times in a row.
     fn cycle_priority(&mut self) {
         let Some(t) = self.selected_task() else {
             return;
@@ -411,7 +410,7 @@ impl App {
         }
     }
 
-    /// Il task selezionato, se si può modificare; altrimenti spiega perché nella riga di stato.
+    /// The selected task, if it can be edited; otherwise explains why in the status line.
     fn editable_task(&mut self) -> Option<TaskEntry> {
         let t = self.selected_task()?.clone();
         if t.note {
@@ -425,7 +424,7 @@ impl App {
         Some(t)
     }
 
-    /// Assegna il task ad AI (`assigned:`) o toglie l'assegnazione. Non sposta il task.
+    /// Assigns the task to AI (`assigned:`) or removes the assignment. Doesn't move the task.
     fn toggle_ai(&mut self) {
         let Some(t) = self.editable_task() else {
             return;
@@ -439,8 +438,8 @@ impl App {
         }
     }
 
-    /// Ricarica progetti, task e anteprima. Seleziona i path indicati se esistono ancora,
-    /// altrimenti l'indice più vicino a quello attuale.
+    /// Reloads projects, tasks and preview. Selects the given paths if they still exist,
+    /// otherwise the index closest to the current one.
     fn reload_keeping(&mut self, project: Option<PathBuf>, task: Option<PathBuf>) {
         match self.store.projects() {
             Ok(p) => self.projects = p,
@@ -453,14 +452,14 @@ impl App {
             .as_ref()
             .and_then(|path| self.projects.iter().position(|p| &p.path == path));
         if project.is_some() && found.is_none() {
-            // Il progetto aperto è sparito dal disco: si torna all'elenco progetti.
+            // The open project disappeared from disk: go back to the project list.
             self.focus = Focus::Projects;
         }
         self.project_sel = found.unwrap_or_else(|| nearest(self.project_sel, self.projects.len()));
         self.load_tasks(task, self.task_sel);
     }
 
-    /// Carica task e note del progetto selezionato e poi l'anteprima.
+    /// Loads tasks and notes of the selected project and then the preview.
     fn load_tasks(&mut self, task: Option<PathBuf>, index: usize) {
         self.tasks = match self.selected_project().map(|p| p.path.clone()) {
             None => Vec::new(),
@@ -477,7 +476,7 @@ impl App {
         self.load_preview();
     }
 
-    /// Task ad albero, poi le note subito prima del primo task completato di livello 0.
+    /// Tasks as a tree, then the notes right before the first completed level-0 task.
     fn project_rows(&self, project: &Path) -> Result<Vec<TaskRow>, StoreError> {
         let mut tasks = self.store.tasks(project)?;
         if self.hide_completed {
@@ -498,7 +497,7 @@ impl App {
         Ok(rows)
     }
 
-    /// Rilegge il file del task selezionato. Lo scroll riparte da zero solo se il task è cambiato.
+    /// Re-reads the file of the selected task. Scrolling resets to zero only if the task changed.
     fn load_preview(&mut self) {
         let path = self.selected_task().map(|t| t.path.clone());
         if path != self.preview_path {
@@ -515,21 +514,21 @@ impl App {
         }
     }
 
-    /// Si può scorrere finché l'ultima riga del file è in cima al pannello.
+    /// Scrolling is allowed until the last line of the file is at the top of the panel.
     fn max_scroll(&self) -> u16 {
         let lines = self.preview.as_deref().map_or(0, |p| p.lines().count());
         u16::try_from(lines.saturating_sub(1)).unwrap_or(u16::MAX)
     }
 }
 
-/// Sposta un indice di `delta` restando dentro `0..len`.
+/// Moves an index by `delta` staying within `0..len`.
 fn step(index: usize, delta: isize, len: usize) -> usize {
     index
         .saturating_add_signed(delta)
         .min(len.saturating_sub(1))
 }
 
-/// L'indice valido più vicino a `index` in una lista di `len` elementi.
+/// The valid index closest to `index` in a list of `len` items.
 fn nearest(index: usize, len: usize) -> usize {
     index.min(len.saturating_sub(1))
 }
@@ -551,32 +550,32 @@ mod tests {
         app.tasks.iter().map(|r| r.task.title.as_str()).collect()
     }
 
-    /// Focus sui task di General: [crocchette (aperto), rotto (⚠), gatto (completato)].
+    /// Focus on General's tasks: [cat food (open), broken (⚠), cat (completed)].
     fn open_general(root: &Path, opener: impl Opener + 'static) -> App {
         let mut app = app_with(root, opener);
         press(&mut app, &[Char('l')]);
         app
     }
 
-    // --- Avvio e navigazione ---
+    // --- Startup and navigation ---
 
     #[test]
     fn starts_on_projects_with_first_project_tasks_and_preview_loaded() {
         let dir = fixture_root();
         let app = app_with(dir.path(), RecordingOpener::default());
         assert_eq!(app.focus, Focus::Projects);
-        assert_eq!(project_names(&app), vec!["General", "Spesa"]);
+        assert_eq!(project_names(&app), vec!["General", "Shopping"]);
         assert_eq!(app.project_sel, 0);
         assert_eq!(
             task_titles(&app),
-            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
+            vec!["buy cat food", "broken", "buy a cat"]
         );
         assert_eq!(app.task_sel, 0);
         assert!(app
             .preview
             .as_deref()
             .unwrap()
-            .contains("title: comprare le crocchette"));
+            .contains("title: buy cat food"));
         assert_eq!(app.mode, Mode::Normal);
     }
 
@@ -597,9 +596,9 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('j')]);
-        assert_eq!(task_titles(&app), vec!["latte"]);
+        assert_eq!(task_titles(&app), vec!["milk"]);
         assert_eq!(app.task_sel, 0);
-        assert_eq!(app.preview.as_deref(), Some("latte intero\n"));
+        assert_eq!(app.preview.as_deref(), Some("whole milk\n"));
         assert_eq!(app.focus, Focus::Projects);
     }
 
@@ -632,16 +631,13 @@ mod tests {
         assert_eq!(app.focus, Focus::Tasks);
         press(&mut app, &[Backspace]);
         assert_eq!(app.focus, Focus::Projects);
-        assert_eq!(
-            app.project_sel, 1,
-            "resta selezionato il progetto da cui si esce"
-        );
+        assert_eq!(app.project_sel, 1, "the project being left stays selected");
     }
 
     #[test]
     fn preview_needs_a_task_to_take_focus() {
         let dir = fixture_root();
-        fs::create_dir(dir.path().join("Vuoto")).unwrap();
+        fs::create_dir(dir.path().join("Void")).unwrap();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Down, Char('l'), Char('l')]);
         assert_eq!(app.focus, Focus::Tasks);
@@ -655,21 +651,17 @@ mod tests {
         press(&mut app, &[Char('j'), Char('j'), Char('j')]);
         assert_eq!(app.task_sel, 2);
         assert_eq!(app.project_sel, 0);
-        assert!(app
-            .preview
-            .as_deref()
-            .unwrap()
-            .contains("title: comprare un gatto"));
+        assert!(app.preview.as_deref().unwrap().contains("title: buy a cat"));
         press(&mut app, &[Up]);
         assert_eq!(app.task_sel, 1);
-        assert!(app.preview.as_deref().unwrap().contains("[non chiuso"));
+        assert!(app.preview.as_deref().unwrap().contains("[unclosed"));
     }
 
     #[test]
     fn preview_scrolls_when_focused_clamped_to_content() {
         let dir = fixture_root();
-        let lines: String = (1..=10).map(|i| format!("riga {i}\n")).collect();
-        write(&dir.path().join("Spesa/latte.md"), &lines);
+        let lines: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        write(&dir.path().join("Shopping/milk.md"), &lines);
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(
             &mut app,
@@ -679,7 +671,7 @@ mod tests {
         press(&mut app, &[Char('k')]);
         assert_eq!(app.preview_scroll, 2);
         press(&mut app, &[Char('j'); 20]);
-        assert_eq!(app.preview_scroll, 9, "l'ultima riga resta visibile");
+        assert_eq!(app.preview_scroll, 9, "the last line stays visible");
         press(&mut app, &[Up; 20]);
         assert_eq!(app.preview_scroll, 0);
     }
@@ -705,7 +697,7 @@ mod tests {
         assert!(app.should_quit);
     }
 
-    // --- Ricarica dal disco ---
+    // --- Reload from disk ---
 
     #[test]
     fn reload_keeps_selection_on_same_project_path() {
@@ -714,9 +706,9 @@ mod tests {
         press(&mut app, &[Down]);
         fs::create_dir(dir.path().join("Aaa")).unwrap();
         app.reload();
-        assert_eq!(project_names(&app), vec!["General", "Aaa", "Spesa"]);
+        assert_eq!(project_names(&app), vec!["General", "Aaa", "Shopping"]);
         assert_eq!(app.project_sel, 2);
-        assert_eq!(task_titles(&app), vec!["latte"]);
+        assert_eq!(task_titles(&app), vec!["milk"]);
     }
 
     #[test]
@@ -726,10 +718,10 @@ mod tests {
         press(&mut app, &[Down]);
         write(
             &dir.path().join("General/0.md"),
-            "---\ntitle: primo\ncreated: 2025-01-01\n---\n",
+            "---\ntitle: first\ncreated: 2025-01-01\n---\n",
         );
         app.reload();
-        assert_eq!(app.tasks[app.task_sel].task.title, "rotto");
+        assert_eq!(app.tasks[app.task_sel].task.title, "broken");
     }
 
     #[test]
@@ -737,7 +729,7 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down]);
-        fs::remove_dir_all(dir.path().join("Spesa")).unwrap();
+        fs::remove_dir_all(dir.path().join("Shopping")).unwrap();
         app.reload();
         assert_eq!(app.project_sel, 0);
         assert_eq!(task_titles(&app).len(), 3);
@@ -748,7 +740,7 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Char('l'), Char('l')]);
-        fs::remove_dir_all(dir.path().join("Spesa")).unwrap();
+        fs::remove_dir_all(dir.path().join("Shopping")).unwrap();
         app.reload();
         assert_eq!(app.focus, Focus::Projects);
         assert_eq!(project_names(&app), vec!["General"]);
@@ -760,14 +752,14 @@ mod tests {
         let a = dir.path().join("General/a.md");
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l'), Char('j')]);
-        let edited = fs::read_to_string(&a).unwrap() + "nota aggiunta a mano\n";
+        let edited = fs::read_to_string(&a).unwrap() + "note added by hand\n";
         fs::write(&a, edited).unwrap();
         app.reload();
         assert!(app
             .preview
             .as_deref()
             .unwrap()
-            .contains("nota aggiunta a mano"));
+            .contains("note added by hand"));
         assert_eq!(app.preview_scroll, 1);
         assert_eq!(app.focus, Focus::Preview);
     }
@@ -777,20 +769,20 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('n')]);
-        type_text(&mut app, "torta");
-        fs::write(dir.path().join("General/nuovo.md"), "x").unwrap();
+        type_text(&mut app, "cake");
+        fs::write(dir.path().join("General/new.md"), "x").unwrap();
         app.reload();
         assert_eq!(
             app.mode,
             Mode::Input {
                 kind: InputKind::Task,
-                buffer: "torta".into()
+                buffer: "cake".into()
             }
         );
         assert_eq!(app.tasks.len(), 4);
     }
 
-    // --- Azioni sui task ---
+    // --- Task actions ---
 
     #[test]
     fn space_toggles_and_cursor_stays_on_row() {
@@ -801,14 +793,14 @@ mod tests {
         assert!(a.contains("completed: 2026-12-10\n"));
         assert_eq!(
             task_titles(&app),
-            vec!["rotto", "comprare le crocchette", "comprare un gatto"]
+            vec!["broken", "buy cat food", "buy a cat"]
         );
         assert_eq!(app.task_sel, 0);
         press(&mut app, &[Down, Char(' ')]);
         assert!(
             !app.tasks
                 .iter()
-                .find(|r| r.task.title == "comprare le crocchette")
+                .find(|r| r.task.title == "buy cat food")
                 .unwrap()
                 .task
                 .completed
@@ -847,11 +839,11 @@ mod tests {
     fn space_on_invalid_task_explains_and_keeps_file() {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        let before = fs::read_to_string(dir.path().join("General/rotto.md")).unwrap();
+        let before = fs::read_to_string(dir.path().join("General/broken.md")).unwrap();
         press(&mut app, &[Down, Char(' ')]);
-        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
+        assert!(app.status.as_deref().unwrap().contains("invalid YAML"));
         assert_eq!(
-            fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(),
+            fs::read_to_string(dir.path().join("General/broken.md")).unwrap(),
             before
         );
     }
@@ -883,10 +875,7 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), FailingOpener);
         press(&mut app, &[Enter]);
-        assert_eq!(
-            app.status.as_deref(),
-            Some("Impossibile aprire Sublime Text")
-        );
+        assert_eq!(app.status.as_deref(), Some("Can't open Sublime Text"));
     }
 
     #[test]
@@ -894,18 +883,18 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('n')]);
-        type_text(&mut app, "Torta margherita");
+        type_text(&mut app, "Sponge cake");
         press(&mut app, &[Backspace]);
-        type_text(&mut app, "a");
+        type_text(&mut app, "e");
         press(&mut app, &[Enter]);
         assert_eq!(app.mode, Mode::Normal);
-        assert!(dir.path().join("General/torta-margherita.md").is_file());
-        assert_eq!(app.tasks[app.task_sel].task.title, "Torta margherita");
+        assert!(dir.path().join("General/sponge-cake.md").is_file());
+        assert_eq!(app.tasks[app.task_sel].task.title, "Sponge cake");
         assert!(app
             .preview
             .as_deref()
             .unwrap()
-            .contains("title: Torta margherita"));
+            .contains("title: Sponge cake"));
     }
 
     #[test]
@@ -925,16 +914,16 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('n')]);
-        type_text(&mut app, "Spesa");
+        type_text(&mut app, "Shopping");
         press(&mut app, &[Enter]);
         assert_eq!(
             app.mode,
             Mode::Input {
                 kind: InputKind::Project,
-                buffer: "Spesa".into()
+                buffer: "Shopping".into()
             }
         );
-        assert!(app.status.as_deref().unwrap().contains("esiste già"));
+        assert!(app.status.as_deref().unwrap().contains("already exists"));
     }
 
     #[test]
@@ -956,16 +945,16 @@ mod tests {
         assert_eq!(
             app.mode,
             Mode::Confirm {
-                target: dir.path().join("Spesa"),
-                prompt: "Spostare \"Spesa\" e 1 task nel Cestino?".into(),
+                target: dir.path().join("Shopping"),
+                prompt: "Move \"Shopping\" and 1 task(s) to the Trash?".into(),
                 action: ConfirmAction::Delete,
             }
         );
         press(&mut app, &[Char('n')]);
-        assert_eq!(app.status.as_deref(), Some("Annullato"));
-        assert!(dir.path().join("Spesa").exists());
+        assert_eq!(app.status.as_deref(), Some("Cancelled"));
+        assert!(dir.path().join("Shopping").exists());
         press(&mut app, &[Char('d'), Char('y')]);
-        assert!(!dir.path().join("Spesa").exists());
+        assert!(!dir.path().join("Shopping").exists());
         assert_eq!(project_names(&app), vec!["General"]);
         assert_eq!(app.project_sel, 0);
     }
@@ -998,7 +987,7 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('c')]);
-        assert_eq!(task_titles(&app), vec!["comprare le crocchette", "rotto"]);
+        assert_eq!(task_titles(&app), vec!["buy cat food", "broken"]);
         assert!(app.hide_completed);
         press(&mut app, &[Char('c')]);
         assert_eq!(app.tasks.len(), 3);
@@ -1019,21 +1008,21 @@ mod tests {
         let dir = fixture_root();
         write(
             &dir.path().join("General/c.md"),
-            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends on: ['a.md', b]\n---\n",
+            "---\ntitle: pet the cat\ncreated: 2026-01-05\ndepends on: ['a.md', b]\n---\n",
         );
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        // `b` è completato: resta in COMPLETATI con il dipendente aperto annidato sotto.
+        // `b` is completed: it stays in COMPLETED with the open dependent nested under it.
         assert_eq!(
             task_tree(&app),
             vec![
-                "comprare le crocchette",
-                "  accarezzare",
-                "rotto",
-                "comprare un gatto",
-                "  accarezzare"
+                "buy cat food",
+                "  pet the cat",
+                "broken",
+                "buy a cat",
+                "  pet the cat"
             ]
         );
-        // I task annidati si selezionano e si spuntano come gli altri.
+        // Nested tasks are selected and checked like the others.
         press(&mut app, &[Down, Char(' ')]);
         let c = dir.path().join("General/c.md");
         assert!(fs::read_to_string(&c)
@@ -1053,25 +1042,20 @@ mod tests {
             Mode::Input {
                 kind: InputKind::Subtask {
                     parent: parent.clone(),
-                    title: "comprare le crocchette".into()
+                    title: "buy cat food".into()
                 },
                 buffer: String::new()
             }
         );
-        type_text(&mut app, "Sfamare");
+        type_text(&mut app, "Feed");
         press(&mut app, &[Enter]);
-        let child = dir.path().join("General/sfamare.md");
+        let child = dir.path().join("General/feed.md");
         assert!(fs::read_to_string(&child)
             .unwrap()
             .contains("depends_on: ['a.md']\n"));
         assert_eq!(
             task_tree(&app),
-            vec![
-                "comprare le crocchette",
-                "  Sfamare",
-                "rotto",
-                "comprare un gatto"
-            ]
+            vec!["buy cat food", "  Feed", "broken", "buy a cat"]
         );
         assert_eq!(app.selected_task().unwrap().path, child);
         assert_eq!(app.focus, Focus::Tasks);
@@ -1103,18 +1087,18 @@ mod tests {
             app.mode,
             Mode::Input {
                 kind: InputKind::Rename { path: a.clone() },
-                buffer: "comprare le crocchette".into()
+                buffer: "buy cat food".into()
             }
         );
-        press(&mut app, &[Backspace; 13]);
-        type_text(&mut app, "il gatto");
+        press(&mut app, &[Backspace; 8]);
+        type_text(&mut app, "the cat");
         press(&mut app, &[Enter]);
         assert_eq!(app.mode, Mode::Normal);
         assert!(fs::read_to_string(&a)
             .unwrap()
-            .contains("title: comprare il gatto\n"));
+            .contains("title: buy the cat\n"));
         assert_eq!(app.selected_task().unwrap().path, a);
-        assert_eq!(app.selected_task().unwrap().title, "comprare il gatto");
+        assert_eq!(app.selected_task().unwrap().title, "buy the cat");
     }
 
     #[test]
@@ -1133,7 +1117,7 @@ mod tests {
         ));
         assert!(app.status.is_some());
         press(&mut app, &[Esc]);
-        assert_eq!(app.selected_task().unwrap().title, "comprare le crocchette");
+        assert_eq!(app.selected_task().unwrap().title, "buy cat food");
     }
 
     #[test]
@@ -1144,7 +1128,7 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         press(&mut app, &[Char('l'), Down, Char('r')]);
         assert_eq!(app.mode, Mode::Normal);
-        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
+        assert!(app.status.as_deref().unwrap().contains("invalid YAML"));
     }
 
     #[test]
@@ -1152,31 +1136,28 @@ mod tests {
         let dir = fixture_root();
         write(
             &dir.path().join("General/d.md"),
-            "---\ntitle: fatto\ncompleted: 2026-01-09\n---\n",
+            "---\ntitle: done\ncompleted: 2026-01-09\n---\n",
         );
         write(
             &dir.path().join("General/e.md"),
-            "---\ntitle: dopo\ncreated: 2026-01-07\ndepends_on: [d]\n---\n",
+            "---\ntitle: after\ncreated: 2026-01-07\ndepends_on: [d]\n---\n",
         );
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        assert!(task_tree(&app).contains(&"  dopo".to_string()));
+        assert!(task_tree(&app).contains(&"  after".to_string()));
         press(&mut app, &[Char('c')]);
-        assert_eq!(
-            task_tree(&app),
-            vec!["comprare le crocchette", "dopo", "rotto"]
-        );
+        assert_eq!(task_tree(&app), vec!["buy cat food", "after", "broken"]);
     }
 
     #[test]
     fn hidden_completed_stay_hidden_when_switching_project() {
         let dir = fixture_root();
         write(
-            &dir.path().join("Spesa/fatto.md"),
-            "---\ntitle: fatto\ncompleted: 2026-01-01\n---\n",
+            &dir.path().join("Shopping/done.md"),
+            "---\ntitle: done\ncompleted: 2026-01-01\n---\n",
         );
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('c'), Down]);
-        assert_eq!(task_titles(&app), vec!["latte"]);
+        assert_eq!(task_titles(&app), vec!["milk"]);
     }
 
     #[test]
@@ -1184,12 +1165,12 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('n')]);
-        app.handle_paste("latte\ndy");
+        app.handle_paste("milk\ndy");
         assert_eq!(
             app.mode,
             Mode::Input {
                 kind: InputKind::Task,
-                buffer: "latte dy".into()
+                buffer: "milk dy".into()
             }
         );
         assert_eq!(app.tasks.len(), 3);
@@ -1217,9 +1198,12 @@ mod tests {
         assert!(fs::read_to_string(&a).unwrap().contains("priority: low\n"));
         assert_eq!(
             task_titles(&app),
-            vec!["rotto", "comprare le crocchette", "comprare un gatto"]
+            vec!["broken", "buy cat food", "buy a cat"]
         );
-        assert_eq!(app.task_sel, 1, "il cursore segue il task nel nuovo gruppo");
+        assert_eq!(
+            app.task_sel, 1,
+            "the cursor follows the task into its new group"
+        );
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a)
             .unwrap()
@@ -1231,20 +1215,20 @@ mod tests {
     fn p_on_invalid_task_explains_and_keeps_file() {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        let before = fs::read_to_string(dir.path().join("General/rotto.md")).unwrap();
+        let before = fs::read_to_string(dir.path().join("General/broken.md")).unwrap();
         press(&mut app, &[Down, Char('p')]);
-        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
+        assert!(app.status.as_deref().unwrap().contains("invalid YAML"));
         assert_eq!(
-            fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(),
+            fs::read_to_string(dir.path().join("General/broken.md")).unwrap(),
             before
         );
     }
 
-    // --- Note ---
+    // --- Notes ---
 
     fn with_note(root: &Path) -> PathBuf {
-        let note = root.join("General/NOTES/razze.md");
-        write(&note, "---\ntitle: razze di gatti\n---\nsiamese\n");
+        let note = root.join("General/NOTES/breeds.md");
+        write(&note, "---\ntitle: cat breeds\n---\nsiamese\n");
         note
     }
 
@@ -1255,12 +1239,7 @@ mod tests {
         let mut app = open_general(dir.path(), RecordingOpener::default());
         assert_eq!(
             task_titles(&app),
-            vec![
-                "comprare le crocchette",
-                "rotto",
-                "razze di gatti",
-                "comprare un gatto"
-            ]
+            vec!["buy cat food", "broken", "cat breeds", "buy a cat"]
         );
         assert!(app.tasks[2].task.note);
         press(&mut app, &[Down, Down]);
@@ -1269,14 +1248,14 @@ mod tests {
         assert!(app.hide_notes);
         assert_eq!(
             task_titles(&app),
-            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
+            vec!["buy cat food", "broken", "buy a cat"]
         );
         press(&mut app, &[Char('a')]);
         assert_eq!(app.tasks.len(), 4);
-        // Con i completati nascosti le note restano in fondo.
+        // With completed tasks hidden the notes stay at the bottom.
         press(&mut app, &[Char('c')]);
         assert_eq!(app.tasks.last().unwrap().task.path, note);
-        assert_eq!(app.projects[0].total, 3, "le note non contano come task");
+        assert_eq!(app.projects[0].total, 3, "notes don't count as tasks");
     }
 
     #[test]
@@ -1291,11 +1270,11 @@ mod tests {
                 buffer: String::new()
             }
         );
-        type_text(&mut app, "Razze di gatti");
+        type_text(&mut app, "Cat breeds");
         press(&mut app, &[Enter]);
-        let note = dir.path().join("General/NOTES/razze-di-gatti.md");
+        let note = dir.path().join("General/NOTES/cat-breeds.md");
         assert!(!fs::read_to_string(&note).unwrap().contains("completed"));
-        assert!(!app.hide_notes, "la nuova nota si vede");
+        assert!(!app.hide_notes, "the new note is visible");
         assert_eq!(app.selected_task().unwrap().path, note);
         assert_eq!(app.focus, Focus::Projects);
         assert_eq!(app.projects[0].total, 3);
@@ -1324,12 +1303,12 @@ mod tests {
         let opened = opener.0.clone();
         let mut app = open_general(dir.path(), opener);
         press(&mut app, &[Down, Down, Char('r')]);
-        press(&mut app, &[Backspace; 8]);
-        type_text(&mut app, "dei gatti");
+        press(&mut app, &[Backspace; 6]);
+        type_text(&mut app, "species");
         press(&mut app, &[Enter]);
         assert!(fs::read_to_string(&note)
             .unwrap()
-            .contains("title: razze dei gatti\n"));
+            .contains("title: cat species\n"));
         assert_eq!(app.selected_task().unwrap().path, note);
         press(&mut app, &[Enter]);
         assert_eq!(*opened.borrow(), vec![note.clone()]);
@@ -1352,7 +1331,7 @@ mod tests {
         );
     }
 
-    // --- Agenti AI ---
+    // --- AI agents ---
 
     #[test]
     fn x_toggles_ai_assignee_without_moving_task() {
@@ -1363,18 +1342,14 @@ mod tests {
         press(&mut app, &[Char('x')]);
         assert!(fs::read_to_string(&a)
             .unwrap()
-            .contains("tags: [gatto]\nassigned: [AI]\n"));
-        assert_eq!(
-            task_titles(&app),
-            before,
-            "resta nel suo gruppo di priorità"
-        );
+            .contains("tags: [cat]\nassigned: [AI]\n"));
+        assert_eq!(task_titles(&app), before, "it stays in its priority group");
         assert_eq!(app.status, None);
         assert_eq!(app.tasks[app.task_sel].task.path, a);
         press(&mut app, &[Char('x')]);
         assert!(fs::read_to_string(&a)
             .unwrap()
-            .contains("tags: [gatto]\nassigned: []\n"));
+            .contains("tags: [cat]\nassigned: []\n"));
     }
 
     #[test]
@@ -1394,7 +1369,7 @@ mod tests {
         let dir = fixture_root();
         write(
             &dir.path().join("General/NOTES/n.md"),
-            "---\ntitle: nota\n---\n",
+            "---\ntitle: note\n---\n",
         );
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Char('x')]);

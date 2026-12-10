@@ -1,4 +1,4 @@
-//! Il filesystem visto come dati: progetti = cartelle, task = file `.md`.
+//! The filesystem seen as data: projects = folders, tasks = `.md` files.
 
 use std::fs;
 use std::io::{self, Write};
@@ -10,13 +10,13 @@ use crate::task::{self, ListField, Parsed, Priority, Status};
 
 pub const DEFAULT_PROJECT: &str = "General";
 
-/// Sottocartella di un progetto che contiene le note.
+/// Subfolder of a project that holds the notes.
 pub const NOTES_DIR: &str = "NOTES";
 
-/// Valore di `assigned:` che affida un task agli agenti AI (maiuscole indifferenti).
+/// Value of `assigned:` that hands a task over to AI agents (case-insensitive).
 pub const AI_ASSIGNEE: &str = "AI";
 
-/// Come eliminare un file o una cartella. In produzione: Cestino di macOS.
+/// How to delete a file or a folder. In production: the macOS Trash.
 pub type Deleter = fn(&Path) -> Result<(), String>;
 
 #[derive(Debug, thiserror::Error)]
@@ -25,11 +25,11 @@ pub enum StoreError {
     Io { path: PathBuf, source: io::Error },
     #[error("{0}")]
     InvalidName(String),
-    #[error("esiste già: {0}")]
+    #[error("already exists: {0}")]
     AlreadyExists(String),
     #[error(transparent)]
     Edit(#[from] task::EditError),
-    #[error("Cestino: {0}")]
+    #[error("Trash: {0}")]
     Trash(String),
 }
 
@@ -48,21 +48,21 @@ pub struct TaskEntry {
     pub created: NaiveDate,
     pub completed: bool,
     pub tags: Vec<String>,
-    /// Assegnatari (`assigned:`), mostrati come `@nome`.
+    /// Assignees (`assigned:`), shown as `@name`.
     pub assigned: Vec<String>,
     pub priority: Priority,
-    /// Frontmatter illeggibile: mostrato con ⚠, spunta disabilitata.
+    /// Unreadable frontmatter: shown with ⚠, checkbox disabled.
     pub invalid: bool,
-    /// Task richiesti (`depends_on`): file esistenti nella stessa cartella del progetto.
+    /// Required tasks (`depends_on`): existing files in the same project folder.
     pub depends_on: Vec<PathBuf>,
-    /// Nota (file in `NOTES/`): niente spunta, priorità né requisiti.
+    /// Note (file in `NOTES/`): no checkbox, priority or requirements.
     pub note: bool,
-    /// Stato di lavorazione AI (`status:`); `None` per note e task illeggibili.
+    /// AI work status (`status:`); `None` for notes and unreadable tasks.
     pub status: Option<Status>,
 }
 
-/// Gruppo di un task nel pannello, nell'ordine di visualizzazione.
-/// Le note hanno un gruppo a parte, gestito dall'interfaccia.
+/// Group of a task in the panel, in display order.
+/// Notes have a separate group, handled by the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     High,
@@ -70,7 +70,7 @@ pub enum Group {
     Low,
     /// `status: working`.
     AiWorking,
-    /// `status: review` o `failed`: tocca all'umano.
+    /// `status: review` or `failed`: the human's turn.
     Review,
     Completed,
 }
@@ -81,15 +81,15 @@ impl Group {
             Self::High => "HIGH",
             Self::Medium => "MEDIUM",
             Self::Low => "LOW",
-            Self::AiWorking => "IN LAVORAZIONE",
-            Self::Review => "DA TESTARE",
-            Self::Completed => "COMPLETATI",
+            Self::AiWorking => "IN PROGRESS",
+            Self::Review => "TO TEST",
+            Self::Completed => "COMPLETED",
         }
     }
 }
 
 impl TaskEntry {
-    /// `completed` vince su `status`, che vince sulla priorità. L'assegnazione ad AI non sposta il task.
+    /// `completed` wins over `status`, which wins over priority. Assigning to AI doesn't move the task.
     pub fn group(&self) -> Group {
         if self.completed {
             return Group::Completed;
@@ -106,6 +106,23 @@ impl TaskEntry {
     }
 }
 
+/// Task of the AI queue with the requirements that block it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiTask {
+    pub entry: TaskEntry,
+    /// Open requirements the agent won't do in this round: requirements that are not completed,
+    /// not in `review` and outside the queue, or in the queue but blocked themselves.
+    pub blocked_by: Vec<PathBuf>,
+}
+
+/// AI work queue of a project (see `Store::ai_queue`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AiQueue {
+    pub tasks: Vec<AiTask>,
+    /// Tasks with invalid YAML: unknown whether they are assigned to AI.
+    pub invalid: Vec<PathBuf>,
+}
+
 pub struct Store {
     root: PathBuf,
     deleter: Deleter,
@@ -120,13 +137,13 @@ impl Store {
         Self { root, deleter }
     }
 
-    /// Crea la radice e il progetto `General` se mancano.
+    /// Creates the root and the `General` project if missing.
     pub fn init(&self) -> Result<(), StoreError> {
         let general = self.root.join(DEFAULT_PROJECT);
         fs::create_dir_all(&general).map_err(io_err(&general))
     }
 
-    /// Progetti con conteggi: `General` per primo, poi in ordine alfabetico senza distinzione di maiuscole.
+    /// Projects with counts: `General` first, then in case-insensitive alphabetical order.
     pub fn projects(&self) -> Result<Vec<ProjectSummary>, StoreError> {
         let mut out = Vec::new();
         for path in visible_entries(&self.root)? {
@@ -145,13 +162,13 @@ impl Store {
         Ok(out)
     }
 
-    /// Task di un progetto per gruppo (vedi `Group`), poi per priorità, `created` e path;
-    /// tra i completati la priorità non conta.
+    /// Tasks of a project by group (see `Group`), then by priority, `created` and path;
+    /// among completed tasks priority doesn't matter.
     pub fn tasks(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
         let mut out: Vec<TaskEntry> = md_files(project)?.iter().map(|p| load_task(p)).collect();
         out.sort_by_key(|t| {
             let group = t.group();
-            // Tra i completati la priorità non conta.
+            // Among completed tasks priority doesn't matter.
             let rank = if group == Group::Completed {
                 Priority::Medium
             } else {
@@ -162,8 +179,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Note di un progetto (`<progetto>/NOTES/*.md`), in ordine alfabetico di titolo senza
-    /// distinzione di maiuscole, poi per path. Se la cartella `NOTES` non esiste non ci sono note.
+    /// Notes of a project (`<project>/NOTES/*.md`), in case-insensitive alphabetical order of
+    /// title, then by path. If the `NOTES` folder doesn't exist there are no notes.
     pub fn notes(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
         let dir = project.join(NOTES_DIR);
         if !dir.is_dir() {
@@ -174,12 +191,12 @@ impl Store {
         Ok(out)
     }
 
-    /// Crea `<root>/<nome>`. Rifiuta nomi vuoti, con `/`, che iniziano con `.` o già esistenti.
+    /// Creates `<root>/<name>`. Rejects names that are empty, contain `/`, start with `.` or already exist.
     pub fn create_project(&self, name: &str) -> Result<PathBuf, StoreError> {
         let name = name.trim();
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
             return Err(StoreError::InvalidName(format!(
-                "Nome progetto non valido: {name:?}"
+                "Invalid project name: {name:?}"
             )));
         }
         let path = self.root.join(name);
@@ -190,8 +207,8 @@ impl Store {
         Ok(path)
     }
 
-    /// Crea `<progetto>/<slug>.md` (o `-2`, `-3`, … se esiste già) con il frontmatter iniziale.
-    /// Con `parent`, il nuovo task è un sottotask: `depends_on` contiene il nome del file genitore.
+    /// Creates `<project>/<slug>.md` (or `-2`, `-3`, … if it already exists) with the initial frontmatter.
+    /// With `parent`, the new task is a subtask: `depends_on` holds the parent's file name.
     pub fn create_task(
         &self,
         project: &Path,
@@ -201,14 +218,14 @@ impl Store {
     ) -> Result<PathBuf, StoreError> {
         let title = title.trim();
         let slug = task::slugify(title)
-            .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
+            .ok_or_else(|| StoreError::InvalidName(format!("Invalid title: {title:?}")))?;
         let parent_name = parent.map(file_name);
         let content = task::render_new(title, today, parent_name.as_deref());
         create_unique(project, &slug, &content)
     }
 
-    /// Crea `<progetto>/NOTES/<slug>.md` (creando `NOTES` se manca), con gli stessi nomi di
-    /// `create_task` e un frontmatter senza `completed:`.
+    /// Creates `<project>/NOTES/<slug>.md` (creating `NOTES` if missing), with the same naming as
+    /// `create_task` and a frontmatter without `completed:`.
     pub fn create_note(
         &self,
         project: &Path,
@@ -217,13 +234,13 @@ impl Store {
     ) -> Result<PathBuf, StoreError> {
         let title = title.trim();
         let slug = task::slugify(title)
-            .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
+            .ok_or_else(|| StoreError::InvalidName(format!("Invalid title: {title:?}")))?;
         let dir = project.join(NOTES_DIR);
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         create_unique(&dir, &slug, &task::render_note(title, today))
     }
 
-    /// Spunta (`done = true`, `completed: <today>`) o toglie la spunta, con scrittura atomica.
+    /// Checks (`done = true`, `completed: <today>`) or unchecks, with an atomic write.
     pub fn set_completed(
         &self,
         path: &Path,
@@ -241,7 +258,7 @@ impl Store {
         write_atomic(path, &updated)
     }
 
-    /// Imposta la priorità modificando solo la riga `priority:`, con scrittura atomica.
+    /// Sets the priority by editing only the `priority:` line, with an atomic write.
     pub fn set_priority(&self, path: &Path, priority: Priority) -> Result<(), StoreError> {
         let content = fs::read_to_string(path).map_err(io_err(path))?;
         let meta = fs::metadata(path).ok();
@@ -254,14 +271,12 @@ impl Store {
         write_atomic(path, &updated)
     }
 
-    /// Cambia il titolo modificando solo la riga `title:`, con scrittura atomica.
-    /// Il nome del file resta lo stesso, così i `depends_on` che lo citano restano validi.
+    /// Changes the title by editing only the `title:` line, with an atomic write.
+    /// The file name stays the same, so the `depends_on` entries that reference it stay valid.
     pub fn set_title(&self, path: &Path, title: &str) -> Result<(), StoreError> {
         let title = title.trim();
         if title.is_empty() {
-            return Err(StoreError::InvalidName(
-                "Il titolo non può essere vuoto".into(),
-            ));
+            return Err(StoreError::InvalidName("The title can't be empty".into()));
         }
         let content = fs::read_to_string(path).map_err(io_err(path))?;
         let meta = fs::metadata(path).ok();
@@ -269,8 +284,8 @@ impl Store {
         write_atomic(path, &updated)
     }
 
-    /// Aggiunge `value` alla lista `field` se manca, altrimenti lo toglie (con qualunque
-    /// maiuscola), riscrivendo la riga del campo.
+    /// Adds `value` to the `field` list if missing, otherwise removes it (in any letter case),
+    /// rewriting the field's line.
     pub fn toggle_in_list(
         &self,
         path: &Path,
@@ -295,7 +310,119 @@ impl Store {
         })
     }
 
-    /// Legge il file, applica `f(contenuto, titolo di fallback, data di fallback)` e riscrive.
+    /// Sets or clears `status:` by editing only that line, with an atomic write.
+    pub fn set_status(&self, path: &Path, status: Option<Status>) -> Result<(), StoreError> {
+        self.edit(path, |content, title, created| {
+            task::set_status(content, status, title, created)
+        })
+    }
+
+    /// Appends `## AI Report (<today>)` and `text` to the end of the task body.
+    pub fn append_report(
+        &self,
+        path: &Path,
+        today: NaiveDate,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        write_atomic(path, &task::append_report(&content, today, text))
+    }
+
+    /// Folder of the project with that name: the exact name first, then case-insensitively.
+    pub fn find_project(&self, name: &str) -> Result<Option<PathBuf>, StoreError> {
+        let name = name.trim();
+        let dirs: Vec<PathBuf> = visible_entries(&self.root)?
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect();
+        let exact = dirs.iter().find(|p| file_name(p) == name);
+        let loose = || {
+            dirs.iter()
+                .find(|p| file_name(p).to_lowercase() == name.to_lowercase())
+        };
+        Ok(exact.or_else(loose).cloned())
+    }
+
+    /// `path` if it's a task: a visible `.md` file directly inside a project folder of the root
+    /// (so neither a note nor a file outside `~/.TODOS`).
+    pub fn task_file(&self, path: &Path) -> Result<PathBuf, StoreError> {
+        let not_task = || {
+            StoreError::InvalidName(format!(
+                "not a task of {}: {}",
+                self.root.display(),
+                path.display()
+            ))
+        };
+        let file = fs::canonicalize(path).map_err(io_err(path))?;
+        let root = fs::canonicalize(&self.root).map_err(io_err(&self.root))?;
+        let project = file.parent().ok_or_else(not_task)?;
+        let is_task = file.is_file()
+            && file.extension().is_some_and(|e| e == "md")
+            && !file_name(&file).starts_with('.')
+            && !file_name(project).starts_with('.')
+            && project.parent() == Some(root.as_path());
+        if is_task {
+            Ok(file)
+        } else {
+            Err(not_task())
+        }
+    }
+
+    /// Open tasks of the project assigned to AI and not in `review`, with requirements before the
+    /// tasks that depend on them; otherwise in the order of `tasks`.
+    pub fn ai_queue(&self, project: &Path) -> Result<AiQueue, StoreError> {
+        let all = self.tasks(project)?;
+        let invalid = all
+            .iter()
+            .filter(|t| t.invalid)
+            .map(|t| t.path.clone())
+            .collect();
+        let mut pending: Vec<&TaskEntry> = all
+            .iter()
+            .filter(|t| {
+                !t.invalid
+                    && !t.completed
+                    && t.status != Some(Status::Review)
+                    && t.assigned
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(AI_ASSIGNEE))
+            })
+            .collect();
+        let queued: Vec<PathBuf> = pending.iter().map(|t| t.path.clone()).collect();
+        let mut tasks: Vec<AiTask> = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            // The first task whose queued requirements have already been placed; with a cycle, the first one.
+            let ready = pending
+                .iter()
+                .position(|t| {
+                    t.depends_on.iter().all(|d| {
+                        !queued.contains(d) || tasks.iter().any(|done| &done.entry.path == d)
+                    })
+                })
+                .unwrap_or(0);
+            let entry = pending.remove(ready);
+            let blocked_by = entry
+                .depends_on
+                .iter()
+                .filter(|d| match tasks.iter().find(|q| &q.entry.path == *d) {
+                    Some(q) => !q.blocked_by.is_empty(),
+                    None if queued.contains(d) => false,
+                    None => all
+                        .iter()
+                        .find(|t| &t.path == *d)
+                        .is_some_and(|t| !t.completed && t.status != Some(Status::Review)),
+                })
+                .cloned()
+                .collect();
+            tasks.push(AiTask {
+                entry: entry.clone(),
+                blocked_by,
+            });
+        }
+        Ok(AiQueue { tasks, invalid })
+    }
+
+    /// Reads the file, applies `f(content, fallback title, fallback date)` and writes it back.
     fn edit(
         &self,
         path: &Path,
@@ -307,19 +434,19 @@ impl Store {
         write_atomic(path, &updated)
     }
 
-    /// Contenuto grezzo del file, per l'anteprima. I byte non UTF-8 diventano `�`.
+    /// Raw content of the file, for the preview. Non-UTF-8 bytes become `�`.
     pub fn read_task(&self, path: &Path) -> Result<String, StoreError> {
         let bytes = fs::read(path).map_err(io_err(path))?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Sposta nel Cestino (in produzione) un task o un intero progetto.
+    /// Moves a task or a whole project to the Trash (in production).
     pub fn delete(&self, path: &Path) -> Result<(), StoreError> {
         (self.deleter)(path).map_err(StoreError::Trash)
     }
 }
 
-/// Scrive `content` in `<dir>/<slug>.md`, o `-2`, `-3`, … se il nome è già preso.
+/// Writes `content` to `<dir>/<slug>.md`, or `-2`, `-3`, … if the name is already taken.
 fn create_unique(dir: &Path, slug: &str, content: &str) -> Result<PathBuf, StoreError> {
     let mut n: u32 = 1;
     loop {
@@ -355,8 +482,8 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     }
 }
 
-/// Scrive in `.<nome>.tmp` (nascosto, quindi ignorato dall'elenco) e poi fa `rename` sopra l'originale.
-/// Segue i symlink (scrive accanto al file reale, il link resta) e conserva i permessi.
+/// Writes to `.<name>.tmp` (hidden, so ignored by the listing) and then `rename`s it over the original.
+/// Follows symlinks (writes next to the real file, the link stays) and keeps permissions.
 fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
     let target = fs::canonicalize(path).map_err(io_err(path))?;
     let tmp = target.with_file_name(format!(".{}.tmp", file_name(&target)));
@@ -367,7 +494,7 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
     fs::rename(&tmp, &target).map_err(io_err(&target))
 }
 
-/// Voci di una cartella, esclusi i nomi che iniziano con `.`.
+/// Entries of a folder, excluding names that start with `.`.
 fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).map_err(io_err(dir))? {
@@ -379,7 +506,7 @@ fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
     Ok(out)
 }
 
-/// File `.md` visibili direttamente dentro `dir` (le sottocartelle non contano).
+/// Visible `.md` files directly inside `dir` (subfolders don't count).
 fn md_files(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
     Ok(visible_entries(dir)?
         .into_iter()
@@ -399,14 +526,14 @@ fn file_stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Data di creazione del file (fallback: modifica, poi oggi).
+/// Creation date of the file (fallback: modification, then today).
 fn file_date(meta: Option<&fs::Metadata>) -> NaiveDate {
     meta.and_then(|m| m.created().or_else(|_| m.modified()).ok())
         .map(|t| DateTime::<Local>::from(t).date_naive())
         .unwrap_or_else(|| Local::now().date_naive())
 }
 
-/// Non fallisce mai: un file illeggibile diventa un task `invalid`.
+/// Never fails: an unreadable file becomes an `invalid` task.
 fn load_task(path: &Path) -> TaskEntry {
     let meta = fs::metadata(path).ok();
     let date = file_date(meta.as_ref());
@@ -445,7 +572,7 @@ fn load_task(path: &Path) -> TaskEntry {
     }
 }
 
-/// Una nota si legge come un task, ma `completed`, `priority` e `depends_on` non contano.
+/// A note is read like a task, but `completed`, `priority` and `depends_on` don't count.
 fn load_note(path: &Path) -> TaskEntry {
     TaskEntry {
         completed: false,
@@ -457,8 +584,8 @@ fn load_note(path: &Path) -> TaskEntry {
     }
 }
 
-/// Risolve i nomi di `depends_on` nella cartella del task: `.md` facoltativo, niente
-/// percorsi (solo stesso progetto), scartati i file che non esistono e i doppioni.
+/// Resolves the `depends_on` names in the task's folder: `.md` optional, no paths
+/// (same project only), dropping files that don't exist and duplicates.
 fn resolve_deps(task: &Path, names: &[String]) -> Vec<PathBuf> {
     let Some(project) = task.parent() else {
         return Vec::new();
@@ -496,7 +623,7 @@ mod tests {
         let dir = fixture_root();
         let store = test_store(dir.path());
         let a = store.read_task(&dir.path().join("General/a.md")).unwrap();
-        assert!(a.starts_with("---\ntitle: comprare le crocchette\n"), "{a}");
+        assert!(a.starts_with("---\ntitle: buy cat food\n"), "{a}");
         assert!(store
             .read_task(&dir.path().join("General/nope.md"))
             .is_err());
@@ -508,17 +635,17 @@ mod tests {
         let root = dir.path();
         write(
             &root.join("General/c.md"),
-            "---\ntitle: accarezzare\ndepends on: [a.md, b, manca.md, ../Spesa/latte.md, '']\n---\n",
+            "---\ntitle: pet the cat\ndepends on: [a.md, b, missing.md, ../Shopping/milk.md, '']\n---\n",
         );
         let tasks = test_store(root).tasks(&root.join("General")).unwrap();
-        let c = tasks.iter().find(|t| t.title == "accarezzare").unwrap();
+        let c = tasks.iter().find(|t| t.title == "pet the cat").unwrap();
         assert_eq!(
             c.depends_on,
             vec![root.join("General/a.md"), root.join("General/b.md")]
         );
         assert!(tasks
             .iter()
-            .filter(|t| t.title != "accarezzare")
+            .filter(|t| t.title != "pet the cat")
             .all(|t| t.depends_on.is_empty()));
     }
 
@@ -545,9 +672,9 @@ mod tests {
     fn projects_are_sorted_counted_and_filtered() {
         let dir = fixture_root();
         let root = dir.path();
-        fs::create_dir(root.join("alfa")).unwrap();
-        fs::create_dir(root.join(".nascosto")).unwrap();
-        write(&root.join("note.txt"), "non è un progetto");
+        fs::create_dir(root.join("alpha")).unwrap();
+        fs::create_dir(root.join(".hidden")).unwrap();
+        write(&root.join("note.txt"), "not a project");
         let projects = test_store(root).projects().unwrap();
         let summary: Vec<(&str, usize, usize)> = projects
             .iter()
@@ -555,7 +682,7 @@ mod tests {
             .collect();
         assert_eq!(
             summary,
-            vec![("General", 2, 3), ("alfa", 0, 0), ("Spesa", 1, 1)]
+            vec![("General", 2, 3), ("alpha", 0, 0), ("Shopping", 1, 1)]
         );
         assert_eq!(projects[0].path, root.join("General"));
     }
@@ -566,11 +693,8 @@ mod tests {
         let tasks = test_store(dir.path())
             .tasks(&dir.path().join("General"))
             .unwrap();
-        assert_eq!(
-            titles(&tasks),
-            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
-        );
-        assert_eq!(tasks[0].tags, vec!["gatto".to_string()]);
+        assert_eq!(titles(&tasks), vec!["buy cat food", "broken", "buy a cat"]);
+        assert_eq!(tasks[0].tags, vec!["cat".to_string()]);
         assert!(tasks[1].invalid && !tasks[1].completed);
         assert!(tasks[2].completed);
     }
@@ -579,11 +703,11 @@ mod tests {
     fn task_without_frontmatter_uses_file_defaults() {
         let dir = fixture_root();
         let tasks = test_store(dir.path())
-            .tasks(&dir.path().join("Spesa"))
+            .tasks(&dir.path().join("Shopping"))
             .unwrap();
         assert_eq!(tasks.len(), 1);
         let t = &tasks[0];
-        assert_eq!(t.title, "latte");
+        assert_eq!(t.title, "milk");
         assert_eq!(t.created, Local::now().date_naive());
         assert!(!t.completed && !t.invalid && t.tags.is_empty());
     }
@@ -593,8 +717,8 @@ mod tests {
         let dir = fixture_root();
         let general = dir.path().join("General");
         write(&general.join("readme.txt"), "x");
-        write(&general.join(".segreto.md"), "x");
-        write(&general.join("sub/annidato.md"), "x");
+        write(&general.join(".secret.md"), "x");
+        write(&general.join("sub/nested.md"), "x");
         write(&general.join(".a.md.tmp"), "x");
         let tasks = test_store(dir.path()).tasks(&general).unwrap();
         assert_eq!(tasks.len(), 3);
@@ -604,9 +728,9 @@ mod tests {
     fn non_utf8_file_is_invalid_not_an_error() {
         let dir = fixture_root();
         let general = dir.path().join("General");
-        fs::write(general.join("binario.md"), [0xff, 0xfe, 0x00]).unwrap();
+        fs::write(general.join("binary.md"), [0xff, 0xfe, 0x00]).unwrap();
         let tasks = test_store(dir.path()).tasks(&general).unwrap();
-        assert!(tasks.iter().any(|t| t.title == "binario" && t.invalid));
+        assert!(tasks.iter().any(|t| t.title == "binary" && t.invalid));
     }
 
     #[test]
@@ -616,7 +740,7 @@ mod tests {
         let path = store.create_project("  DNNR ").unwrap();
         assert_eq!(path, dir.path().join("DNNR"));
         assert!(path.is_dir());
-        for bad in ["", "   ", "a/b", ".nascosto"] {
+        for bad in ["", "   ", "a/b", ".hidden"] {
             assert!(
                 matches!(store.create_project(bad), Err(StoreError::InvalidName(_))),
                 "{bad:?}"
@@ -635,7 +759,7 @@ mod tests {
         let general = dir.path().join("General");
         let parent = general.join("b.md");
         let child = store
-            .create_task(&general, "Sfamare gatto", today(), Some(&parent))
+            .create_task(&general, "Feed cat", today(), Some(&parent))
             .unwrap();
         let text = std::fs::read_to_string(&child).unwrap();
         assert!(text.contains("depends_on: ['b.md']\n"), "{text}");
@@ -650,24 +774,24 @@ mod tests {
         let store = test_store(dir.path());
         let general = dir.path().join("General");
         let first = store
-            .create_task(&general, " Torta Margherita ", today(), None)
+            .create_task(&general, " Sponge Cake ", today(), None)
             .unwrap();
         let second = store
-            .create_task(&general, "torta margherita!", today(), None)
+            .create_task(&general, "sponge cake!", today(), None)
             .unwrap();
         let third = store
-            .create_task(&general, "Torta margherita", today(), None)
+            .create_task(&general, "Sponge cake", today(), None)
             .unwrap();
-        assert_eq!(first, general.join("torta-margherita.md"));
-        assert_eq!(second, general.join("torta-margherita-2.md"));
-        assert_eq!(third, general.join("torta-margherita-3.md"));
+        assert_eq!(first, general.join("sponge-cake.md"));
+        assert_eq!(second, general.join("sponge-cake-2.md"));
+        assert_eq!(third, general.join("sponge-cake-3.md"));
         let task = store
             .tasks(&general)
             .unwrap()
             .into_iter()
             .find(|t| t.path == first)
             .unwrap();
-        assert_eq!(task.title, "Torta Margherita");
+        assert_eq!(task.title, "Sponge Cake");
         assert_eq!(task.created, today());
         assert!(!task.completed);
         assert!(matches!(
@@ -699,26 +823,26 @@ mod tests {
     fn set_completed_adds_frontmatter_and_keeps_body() {
         let dir = fixture_root();
         let store = test_store(dir.path());
-        let latte = dir.path().join("Spesa/latte.md");
-        store.set_completed(&latte, true, today()).unwrap();
-        let content = fs::read_to_string(&latte).unwrap();
-        assert!(content.starts_with("---\ntitle: latte\ncreated: "));
+        let milk = dir.path().join("Shopping/milk.md");
+        store.set_completed(&milk, true, today()).unwrap();
+        let content = fs::read_to_string(&milk).unwrap();
+        assert!(content.starts_with("---\ntitle: milk\ncreated: "));
         assert!(content.contains("completed: 2026-12-10\n"));
-        assert!(content.ends_with("---\nlatte intero\n"));
+        assert!(content.ends_with("---\nwhole milk\n"));
     }
 
     #[test]
     fn set_completed_refuses_invalid_yaml_and_leaves_file_alone() {
         let dir = fixture_root();
         let store = test_store(dir.path());
-        let rotto = dir.path().join("General/rotto.md");
-        let before = fs::read_to_string(&rotto).unwrap();
-        let err = store.set_completed(&rotto, true, today()).unwrap_err();
+        let broken = dir.path().join("General/broken.md");
+        let before = fs::read_to_string(&broken).unwrap();
+        let err = store.set_completed(&broken, true, today()).unwrap_err();
         assert!(matches!(
             err,
             StoreError::Edit(task::EditError::InvalidFrontmatter)
         ));
-        assert_eq!(fs::read_to_string(&rotto).unwrap(), before);
+        assert_eq!(fs::read_to_string(&broken).unwrap(), before);
     }
 
     #[test]
@@ -726,17 +850,17 @@ mod tests {
         let dir = fixture_root();
         let store = test_store(dir.path());
         store.delete(&dir.path().join("General/a.md")).unwrap();
-        store.delete(&dir.path().join("Spesa")).unwrap();
+        store.delete(&dir.path().join("Shopping")).unwrap();
         assert!(!dir.path().join("General/a.md").exists());
-        assert!(!dir.path().join("Spesa").exists());
+        assert!(!dir.path().join("Shopping").exists());
     }
 
     #[test]
     fn set_completed_writes_through_symlink() {
         let dir = fixture_root();
         let elsewhere = tempfile::tempdir().unwrap();
-        let real = elsewhere.path().join("vero.md");
-        write(&real, "---\ntitle: vero\ncompleted:\n---\n");
+        let real = elsewhere.path().join("real.md");
+        write(&real, "---\ntitle: real\ncompleted:\n---\n");
         let link = dir.path().join("General/link.md");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         test_store(dir.path())
@@ -771,27 +895,27 @@ mod tests {
         let dir = fixture_root();
         let general = dir.path().join("General");
         write(
-            &general.join("basso.md"),
-            "---\ntitle: basso\ncreated: 2025-01-01\npriority: low\n---\n",
+            &general.join("low.md"),
+            "---\ntitle: low\ncreated: 2025-01-01\npriority: low\n---\n",
         );
         write(
-            &general.join("alto.md"),
-            "---\ntitle: alto\ncreated: 2026-06-01\npriority: HIGH\n---\n",
+            &general.join("high.md"),
+            "---\ntitle: high\ncreated: 2026-06-01\npriority: HIGH\n---\n",
         );
         write(
-            &general.join("fatto-alto.md"),
-            "---\ntitle: fatto alto\ncreated: 2025-01-01\ncompleted: x\npriority: high\n---\n",
+            &general.join("done-high.md"),
+            "---\ntitle: done high\ncreated: 2025-01-01\ncompleted: x\npriority: high\n---\n",
         );
         let tasks = test_store(dir.path()).tasks(&general).unwrap();
         assert_eq!(
             titles(&tasks),
             vec![
-                "alto",
-                "comprare le crocchette",
-                "rotto",
-                "basso",
-                "fatto alto",
-                "comprare un gatto"
+                "high",
+                "buy cat food",
+                "broken",
+                "low",
+                "done high",
+                "buy a cat"
             ]
         );
         assert_eq!(tasks[0].priority, task::Priority::High);
@@ -804,17 +928,17 @@ mod tests {
         let dir = fixture_root();
         let store = test_store(dir.path());
         let a = dir.path().join("General/a.md");
-        store.set_title(&a, "  sfamare il gatto  ").unwrap();
+        store.set_title(&a, "  feed the cat  ").unwrap();
         assert!(fs::read_to_string(&a)
             .unwrap()
-            .contains("title: sfamare il gatto\n"));
+            .contains("title: feed the cat\n"));
         assert!(matches!(
             store.set_title(&a, "   "),
             Err(StoreError::InvalidName(_))
         ));
-        let rotto = dir.path().join("General/rotto.md");
+        let broken = dir.path().join("General/broken.md");
         assert!(matches!(
-            store.set_title(&rotto, "x"),
+            store.set_title(&broken, "x"),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
     }
@@ -826,42 +950,40 @@ mod tests {
         let general = root.join("General");
         write(
             &general.join("NOTES/zeta.md"),
-            "---\ntitle: Zeta\ncompleted: 2026-01-01\npriority: high\ntags: [gatto]\n---\n",
+            "---\ntitle: Zeta\ncompleted: 2026-01-01\npriority: high\ntags: [cat]\n---\n",
         );
-        write(&general.join("NOTES/alfa.md"), "solo testo\n");
-        write(&general.join("NOTES/.nascosta.md"), "x");
-        write(&general.join("NOTES/altro.txt"), "x");
+        write(&general.join("NOTES/alpha.md"), "just text\n");
+        write(&general.join("NOTES/.hidden.md"), "x");
+        write(&general.join("NOTES/other.txt"), "x");
         let store = test_store(root);
         let notes = store.notes(&general).unwrap();
-        assert_eq!(titles(&notes), vec!["alfa", "Zeta"]);
+        assert_eq!(titles(&notes), vec!["alpha", "Zeta"]);
         assert!(notes.iter().all(|n| n.note && !n.completed));
         assert_eq!(notes[1].priority, Priority::Medium);
-        assert_eq!(notes[1].tags, vec!["gatto".to_string()]);
+        assert_eq!(notes[1].tags, vec!["cat".to_string()]);
         assert!(store.tasks(&general).unwrap().iter().all(|t| !t.note));
         assert_eq!(store.projects().unwrap()[0].total, 3);
-        assert!(store.notes(&root.join("Spesa")).unwrap().is_empty());
+        assert!(store.notes(&root.join("Shopping")).unwrap().is_empty());
     }
 
     #[test]
     fn create_note_makes_notes_folder_and_avoids_collisions() {
         let dir = fixture_root();
         let store = test_store(dir.path());
-        let spesa = dir.path().join("Spesa");
+        let shopping = dir.path().join("Shopping");
         let first = store
-            .create_note(&spesa, " Razze di gatti ", today())
+            .create_note(&shopping, " Cat Breeds ", today())
             .unwrap();
-        let second = store
-            .create_note(&spesa, "razze di gatti", today())
-            .unwrap();
-        assert_eq!(first, spesa.join("NOTES/razze-di-gatti.md"));
-        assert_eq!(second, spesa.join("NOTES/razze-di-gatti-2.md"));
+        let second = store.create_note(&shopping, "cat breeds", today()).unwrap();
+        assert_eq!(first, shopping.join("NOTES/cat-breeds.md"));
+        assert_eq!(second, shopping.join("NOTES/cat-breeds-2.md"));
         assert_eq!(
             fs::read_to_string(&first).unwrap(),
-            "---\ntitle: Razze di gatti\ncreated: 2026-12-10\ntags: []\n---\n"
+            "---\ntitle: Cat Breeds\ncreated: 2026-12-10\ntags: []\n---\n"
         );
-        assert_eq!(store.notes(&spesa).unwrap().len(), 2);
+        assert_eq!(store.notes(&shopping).unwrap().len(), 2);
         assert!(matches!(
-            store.create_note(&spesa, " !! ", today()),
+            store.create_note(&shopping, " !! ", today()),
             Err(StoreError::InvalidName(_))
         ));
     }
@@ -876,11 +998,11 @@ mod tests {
         let after = fs::read_to_string(&a).unwrap();
         assert_eq!(
             after,
-            before.replace("tags: [gatto]\n", "tags: [gatto]\npriority: high\n")
+            before.replace("tags: [cat]\n", "tags: [cat]\npriority: high\n")
         );
-        let rotto = dir.path().join("General/rotto.md");
+        let broken = dir.path().join("General/broken.md");
         assert!(matches!(
-            store.set_priority(&rotto, task::Priority::High),
+            store.set_priority(&broken, task::Priority::High),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
     }
@@ -890,43 +1012,40 @@ mod tests {
         let dir = fixture_root();
         let root = dir.path();
         let g = root.join("General");
+        write(&g.join("low.md"), "---\ntitle: low\npriority: low\n---\n");
         write(
-            &g.join("basso.md"),
-            "---\ntitle: basso\npriority: low\n---\n",
+            &g.join("queued.md"),
+            "---\ntitle: queued\nassigned: [ai]\npriority: high\n---\n",
         );
         write(
-            &g.join("coda.md"),
-            "---\ntitle: coda\nassigned: [ai]\npriority: high\n---\n",
+            &g.join("work.md"),
+            "---\ntitle: work\ntags: [AI]\nstatus: working\n---\n",
         );
         write(
-            &g.join("lavoro.md"),
-            "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n",
+            &g.join("to-test.md"),
+            "---\ntitle: to test\ntags: [AI]\nstatus: review\n---\n",
         );
         write(
-            &g.join("testare.md"),
-            "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n",
+            &g.join("failed.md"),
+            "---\ntitle: failed\ncreated: 2026-01-01\ntags: [AI]\nstatus: failed\n---\n",
         );
         write(
-            &g.join("fallito.md"),
-            "---\ntitle: fallito\ncreated: 2026-01-01\ntags: [AI]\nstatus: failed\n---\n",
-        );
-        write(
-            &g.join("approvato.md"),
-            "---\ntitle: approvato\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
+            &g.join("approved.md"),
+            "---\ntitle: approved\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
         );
         let tasks = test_store(root).tasks(&g).unwrap();
         assert_eq!(
             titles(&tasks),
             vec![
-                "coda",
-                "comprare le crocchette",
-                "rotto",
-                "basso",
-                "lavoro",
-                "fallito",
-                "testare",
-                "approvato",
-                "comprare un gatto",
+                "queued",
+                "buy cat food",
+                "broken",
+                "low",
+                "work",
+                "failed",
+                "to test",
+                "approved",
+                "buy a cat",
             ]
         );
         let groups: Vec<Group> = tasks.iter().map(TaskEntry::group).collect();
@@ -948,7 +1067,7 @@ mod tests {
         assert_eq!(
             tasks[0].assigned,
             vec!["ai".to_string()],
-            "l'assegnazione ad AI non sposta il task"
+            "assigning to AI doesn't move the task"
         );
     }
 
@@ -962,12 +1081,12 @@ mod tests {
             .unwrap();
         let content = fs::read_to_string(&a).unwrap();
         assert!(
-            content.contains("tags: [gatto]\nassigned: [AI]\n"),
+            content.contains("tags: [cat]\nassigned: [AI]\n"),
             "{content}"
         );
         fs::write(
             &a,
-            "---\ntitle: x\ntags: [AI]\nassigned: [ai, pippo]\n---\n",
+            "---\ntitle: x\ntags: [AI]\nassigned: [ai, alice]\n---\n",
         )
         .unwrap();
         store
@@ -975,12 +1094,149 @@ mod tests {
             .unwrap();
         assert_eq!(
             fs::read_to_string(&a).unwrap(),
-            "---\ntitle: x\ntags: [AI]\nassigned: [pippo]\n---\n"
+            "---\ntitle: x\ntags: [AI]\nassigned: [alice]\n---\n"
         );
-        let rotto = dir.path().join("General/rotto.md");
+        let broken = dir.path().join("General/broken.md");
         assert!(matches!(
-            store.toggle_in_list(&rotto, ListField::Assigned, AI_ASSIGNEE),
+            store.toggle_in_list(&broken, ListField::Assigned, AI_ASSIGNEE),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
+    }
+    fn ai_paths(queue: &AiQueue) -> Vec<String> {
+        queue
+            .tasks
+            .iter()
+            .map(|t| file_name(&t.entry.path))
+            .collect()
+    }
+
+    #[test]
+    fn ai_queue_selects_open_ai_tasks_with_requirements_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("P");
+        // `after` depends on `before`: even though it's HIGH, it comes later.
+        write(
+            &p.join("after.md"),
+            "---\npriority: high\nassigned: [AI]\ndepends_on: [before]\n---\n",
+        );
+        write(
+            &p.join("before.md"),
+            "---\npriority: low\nassigned: ai\n---\n",
+        );
+        write(&p.join("other.md"), "---\nassigned: [alice]\n---\n");
+        write(
+            &p.join("done.md"),
+            "---\nassigned: [AI]\ncompleted: 2026-01-01\n---\n",
+        );
+        write(
+            &p.join("to-review.md"),
+            "---\nassigned: [AI]\nstatus: review\n---\n",
+        );
+        write(
+            &p.join("failed.md"),
+            "---\nassigned: [AI]\nstatus: failed\n---\n",
+        );
+        write(&p.join("tag.md"), "---\ntags: [AI]\n---\n");
+        write(&p.join("broken.md"), "---\nassigned: [AI\n---\n");
+        write(&p.join("NOTES/note.md"), "---\nassigned: [AI]\n---\n");
+        let store = test_store(dir.path());
+        let queue = store.ai_queue(&p).unwrap();
+        // `failed` is in the TO TEST group, so after HIGH/MEDIUM/LOW.
+        assert_eq!(ai_paths(&queue), vec!["before.md", "after.md", "failed.md"]);
+        assert!(queue.tasks.iter().all(|t| t.blocked_by.is_empty()));
+        assert_eq!(queue.invalid, vec![p.join("broken.md")]);
+    }
+
+    #[test]
+    fn ai_queue_blocks_on_open_requirements_outside_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("P");
+        write(&p.join("human.md"), "---\nassigned: [alice]\n---\n");
+        write(&p.join("reviewed.md"), "---\nstatus: review\n---\n");
+        write(
+            &p.join("a.md"),
+            "---\nassigned: [AI]\ndepends_on: [human, reviewed]\n---\n",
+        );
+        write(
+            &p.join("b.md"),
+            "---\nassigned: [AI]\ndepends_on: [a]\n---\n",
+        );
+        write(
+            &p.join("c.md"),
+            "---\nassigned: [AI]\ndepends_on: [reviewed]\n---\n",
+        );
+        let store = test_store(dir.path());
+        let queue = store.ai_queue(&p).unwrap();
+        assert_eq!(ai_paths(&queue), vec!["a.md", "b.md", "c.md"]);
+        let blocked: Vec<Vec<PathBuf>> = queue.tasks.iter().map(|t| t.blocked_by.clone()).collect();
+        assert_eq!(
+            blocked,
+            vec![vec![p.join("human.md")], vec![p.join("a.md")], vec![]]
+        );
+    }
+
+    #[test]
+    fn ai_queue_survives_dependency_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("P");
+        write(
+            &p.join("a.md"),
+            "---\nassigned: [AI]\ndepends_on: [b]\n---\n",
+        );
+        write(
+            &p.join("b.md"),
+            "---\nassigned: [AI]\ndepends_on: [a]\n---\n",
+        );
+        let store = test_store(dir.path());
+        assert_eq!(ai_paths(&store.ai_queue(&p).unwrap()), vec!["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn set_status_and_append_report_write_the_file() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        store.set_status(&a, Some(Status::Working)).unwrap();
+        store.append_report(&a, today(), "done").unwrap();
+        let content = fs::read_to_string(&a).unwrap();
+        assert!(content.contains("\nstatus: working\n---\n"), "{content}");
+        assert!(
+            content.ends_with("---\n\n## AI Report (2026-12-10)\n\ndone\n"),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn find_project_prefers_exact_name_then_ignores_case() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        assert_eq!(
+            store.find_project("shopping").unwrap(),
+            Some(dir.path().join("Shopping"))
+        );
+        assert_eq!(
+            store.find_project("General").unwrap(),
+            Some(dir.path().join("General"))
+        );
+        assert_eq!(store.find_project("Nope").unwrap(), None);
+    }
+
+    #[test]
+    fn task_file_accepts_only_tasks_inside_the_root() {
+        let dir = fixture_root();
+        let root = dir.path();
+        write(&root.join("General/NOTES/n.md"), "note\n");
+        write(&root.join("outside.md"), "x\n");
+        let store = test_store(root);
+        assert!(store.task_file(&root.join("General/a.md")).is_ok());
+        assert!(store.task_file(&root.join("General/NOTES/n.md")).is_err());
+        assert!(store.task_file(&root.join("outside.md")).is_err());
+        assert!(store
+            .task_file(&root.join("General/../General/a.md"))
+            .is_ok());
+        assert!(store.task_file(&root.join("General/missing.md")).is_err());
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("P/x.md"), "x\n");
+        assert!(store.task_file(&outside.path().join("P/x.md")).is_err());
     }
 }

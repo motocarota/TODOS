@@ -14,6 +14,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 
 use todos::app::{App, Opener};
+use todos::cli;
 use todos::store::Store;
 use todos::ui;
 
@@ -25,12 +26,12 @@ impl Opener for SublimeOpener {
             .args(["-a", "Sublime Text"])
             .arg(path)
             .output()
-            .map_err(|e| format!("Impossibile aprire Sublime Text: {e}"))?;
+            .map_err(|e| format!("Can't open Sublime Text: {e}"))?;
         if output.status.success() {
             Ok(())
         } else {
             Err(format!(
-                "Impossibile aprire Sublime Text: {}",
+                "Can't open Sublime Text: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ))
         }
@@ -57,13 +58,26 @@ fn today() -> NaiveDate {
 
 fn main() -> ExitCode {
     let Some(root) = root_dir() else {
-        eprintln!("todos: variabile HOME non impostata");
+        eprintln!("todos: HOME variable not set");
         return ExitCode::FAILURE;
     };
     let store = Store::new(root.clone());
     if let Err(e) = store.init() {
-        eprintln!("todos: impossibile creare {}: {e}", root.display());
+        eprintln!("todos: can't create {}: {e}", root.display());
         return ExitCode::FAILURE;
+    }
+    // With arguments: non-interactive commands (`todos ai …`), no UI.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        let code = cli::run(
+            &store,
+            &args,
+            today(),
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        );
+        return ExitCode::from(code);
     }
     match run(store, &root) {
         Ok(()) => ExitCode::SUCCESS,
@@ -78,7 +92,7 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(store, Box::new(SublimeOpener), today);
 
-    // Il watcher non è essenziale: se non parte, l'app funziona lo stesso senza ricarica automatica.
+    // The watcher is not essential: if it fails to start, the app still works without auto-reload.
     let fs_tx = tx.clone();
     let _debouncer = match new_debouncer(
         Duration::from_millis(200),
@@ -91,19 +105,19 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
         Ok(mut debouncer) => match debouncer.watcher().watch(root, RecursiveMode::Recursive) {
             Ok(()) => Some(debouncer),
             Err(e) => {
-                app.status = Some(format!("Ricarica automatica non disponibile: {e}"));
+                app.status = Some(format!("Auto-reload not available: {e}"));
                 None
             }
         },
         Err(e) => {
-            app.status = Some(format!("Ricarica automatica non disponibile: {e}"));
+            app.status = Some(format!("Auto-reload not available: {e}"));
             None
         }
     };
 
-    // Raw mode + alternate screen + panic hook che ripristina il terminale.
+    // Raw mode + alternate screen + panic hook that restores the terminal.
     let mut terminal = ratatui::try_init()?;
-    // Il testo incollato arriva come un unico evento, non come tasti (un "\n" sarebbe un Invio).
+    // Pasted text arrives as a single event, not as keys (a "\n" would be an Enter).
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
 
     thread::spawn(move || loop {

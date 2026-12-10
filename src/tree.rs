@@ -1,23 +1,23 @@
-//! Vista ad albero dei task: chi richiede altri task (`depends_on`) compare annidato sotto
-//! ognuno dei suoi requisiti invece che al livello principale.
+//! Tree view of the tasks: a task that requires other tasks (`depends_on`) appears nested under
+//! each of its requirements instead of at the top level.
 
 use crate::store::TaskEntry;
 
-/// Una riga del pannello task: il task e il suo livello di annidamento (0 = principale).
+/// A row of the task panel: the task and its nesting level (0 = top level).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRow {
     pub task: TaskEntry,
     pub depth: usize,
 }
 
-/// Costruisce le righe a partire dai task già ordinati per la vista piatta.
+/// Builds the rows from the tasks already sorted for the flat view.
 ///
-/// - Un task che richiede un altro task della lista non sta al livello principale ma sotto
-///   ognuno dei suoi requisiti (anche più volte), qualunque sia lo stato del requisito.
-///   I figli sono in ordine di `created` e poi di path.
-/// - Le dipendenze verso task fuori dalla lista vengono ignorate.
-/// - Un task già presente tra i propri antenati non viene ripetuto, così i cicli si fermano.
-/// - Ogni task compare almeno una volta: quelli rimasti fuori (solo nei cicli) diventano radici.
+/// - A task that requires another task of the list is not at the top level but under
+///   each of its requirements (possibly several times), whatever the requirement's state.
+///   Children are ordered by `created` and then by path.
+/// - Dependencies on tasks outside the list are ignored.
+/// - A task already present among its own ancestors is not repeated, so cycles stop.
+/// - Every task appears at least once: those left out (only in cycles) become roots.
 pub fn nest(tasks: Vec<TaskEntry>) -> Vec<TaskRow> {
     let index_of = |path: &std::path::Path| tasks.iter().position(|t| t.path == path);
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); tasks.len()];
@@ -57,7 +57,7 @@ pub fn nest(tasks: Vec<TaskEntry>) -> Vec<TaskRow> {
         .collect()
 }
 
-/// Visita in profondità: aggiunge `(indice, livello)` per `node` e poi per i suoi figli.
+/// Depth-first visit: adds `(index, level)` for `node` and then for its children.
 fn walk(
     node: usize,
     children: &[Vec<usize>],
@@ -132,7 +132,7 @@ mod tests {
     fn chains_nest_on_multiple_levels_and_children_sort_by_created() {
         let rows = nest(vec![t("c", 1, &[]), t("b", 2, &["c"]), t("a", 3, &["b"])]);
         assert_eq!(shape(&rows), ["c", "  b", "    a"]);
-        // Figli di `p` per `created`: `x` (2) prima di `y` (3), anche se arrivano al contrario.
+        // Children of `p` by `created`: `x` (2) before `y` (3), even if they arrive the other way round.
         let rows = nest(vec![t("p", 1, &[]), t("y", 3, &["p"]), t("x", 2, &["p"])]);
         assert_eq!(shape(&rows), ["p", "  x", "  y"]);
     }
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn dependencies_outside_the_list_are_ignored() {
-        // Il requisito non è nella lista (es. completato e nascosto): il dipendente è una radice.
+        // The requirement is not in the list (e.g. completed and hidden): the dependent is a root.
         let rows = nest(vec![t("accarezzare", 1, &["comprare"])]);
         assert_eq!(shape(&rows), ["accarezzare"]);
     }

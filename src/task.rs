@@ -1,28 +1,28 @@
-//! Parsing e modifica di un singolo file task: frontmatter YAML + corpo markdown.
-//! Funzioni pure su stringhe: l'I/O lo fa `store`.
+//! Parsing and editing of a single task file: YAML frontmatter + markdown body.
+//! Pure functions on strings: `store` does the I/O.
 
 use chrono::NaiveDate;
 use serde_yaml_ng::{Mapping, Value};
 
-/// Metadati letti dal frontmatter. I campi assenti restano `None`/vuoti:
-/// i default (nome file, data del file) li applica `store`, che conosce il file.
+/// Metadata read from the frontmatter. Missing fields stay `None`/empty:
+/// defaults (file name, file date) are applied by `store`, which knows the file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Meta {
     pub title: Option<String>,
     pub created: Option<NaiveDate>,
     pub completed: bool,
     pub tags: Vec<String>,
-    /// Assegnatari (`assigned:`), lista o testo separato da virgole come `tags`.
+    /// Assignees (`assigned:`), a list or comma-separated text like `tags`.
     pub assigned: Vec<String>,
     pub priority: Priority,
-    /// Nomi dei file (nello stesso progetto) dei task richiesti, così come scritti nel file.
+    /// File names (in the same project) of the required tasks, as written in the file.
     pub depends_on: Vec<String>,
-    /// Stato di lavorazione AI (`status:`).
+    /// AI work status (`status:`).
     pub status: Option<Status>,
 }
 
-/// Priorità di un task. Campo opzionale `priority:`; assente o sconosciuto = `Medium`.
-/// L'ordine delle varianti è l'ordine di visualizzazione.
+/// Priority of a task. Optional `priority:` field; missing or unknown = `Medium`.
+/// The variant order is the display order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
     High,
@@ -32,7 +32,7 @@ pub enum Priority {
 }
 
 impl Priority {
-    /// Legge un valore come `high`/`HIGH`/` Low `; qualunque altro valore = `None`.
+    /// Reads a value like `high`/`HIGH`/` Low `; any other value = `None`.
     fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "high" => Some(Self::High),
@@ -42,7 +42,7 @@ impl Priority {
         }
     }
 
-    /// Rotazione del tasto `p`: MEDIUM → HIGH → LOW → MEDIUM.
+    /// Cycle of the `p` key: MEDIUM → HIGH → LOW → MEDIUM.
     pub fn next(self) -> Self {
         match self {
             Self::Medium => Self::High,
@@ -51,7 +51,7 @@ impl Priority {
         }
     }
 
-    /// Etichetta per l'interfaccia.
+    /// Label for the UI.
     pub fn label(self) -> &'static str {
         match self {
             Self::High => "HIGH",
@@ -60,7 +60,7 @@ impl Priority {
         }
     }
 
-    /// Valore scritto nel file.
+    /// Value written to the file.
     fn as_yaml(self) -> &'static str {
         match self {
             Self::High => "high",
@@ -70,20 +70,21 @@ impl Priority {
     }
 }
 
-/// Stato di lavorazione (`status:`), scritto da chi lavora sul task fuori dall'app (per esempio
-/// un agente AI). L'app lo legge soltanto. Assente, vuoto o sconosciuto = nessuno stato.
+/// Work status (`status:`), written by whoever works on the task outside the app (for example
+/// an AI agent). The app only reads it. Missing, empty or unknown = no status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// Un agente ci sta lavorando.
+    /// An agent is working on it.
     Working,
-    /// L'agente ha finito: da testare e approvare.
+    /// The agent is done: to be tested and approved.
     Review,
-    /// L'agente si è fermato con un errore.
+    /// The agent stopped with an error.
     Failed,
 }
 
 impl Status {
-    fn parse(s: &str) -> Option<Self> {
+    /// Value read from the file (case-insensitive); unknown = `None`.
+    pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "working" => Some(Self::Working),
             "review" => Some(Self::Review),
@@ -91,26 +92,35 @@ impl Status {
             _ => None,
         }
     }
+
+    /// Value written to the file.
+    pub fn as_yaml(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Review => "review",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
     Valid(Meta),
-    /// Frontmatter presente ma YAML non valido, o non è una mappa.
+    /// Frontmatter present but the YAML is invalid, or not a mapping.
     Invalid,
 }
 
-/// Posizioni in byte del frontmatter dentro il contenuto.
+/// Byte positions of the frontmatter inside the content.
 struct Frontmatter {
-    /// Inizio del YAML (subito dopo la riga `---` di apertura).
+    /// Start of the YAML (right after the opening `---` line).
     yaml_start: usize,
-    /// Inizio della riga `---` di chiusura.
+    /// Start of the closing `---` line.
     close_start: usize,
-    /// Terminatore di riga della riga di apertura ("\n" o "\r\n").
+    /// Line terminator of the opening line ("\n" or "\r\n").
     eol: &'static str,
 }
 
-/// Righe con il loro offset iniziale; ogni riga include il proprio terminatore.
+/// Lines with their start offset; each line includes its own terminator.
 fn lines_with_offsets(s: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
     s.split_inclusive('\n').map(move |line| {
@@ -126,7 +136,7 @@ fn is_fence(line: &str) -> bool {
 
 const BOM: char = '\u{feff}';
 
-/// Lunghezza in byte del BOM UTF-8 iniziale (0 se assente).
+/// Byte length of the leading UTF-8 BOM (0 if absent).
 fn bom_len(content: &str) -> usize {
     if content.starts_with(BOM) {
         BOM.len_utf8()
@@ -213,7 +223,7 @@ fn parse_date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
 }
 
-/// Qualunque valore non vuoto conta come completato; un `false` esplicito no.
+/// Any non-empty value counts as completed; an explicit `false` does not.
 fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -225,7 +235,7 @@ fn is_truthy(v: &Value) -> bool {
     }
 }
 
-/// Lista di stringhe: sequenza YAML o stringa separata da virgole.
+/// List of strings: a YAML sequence or a comma-separated string.
 fn string_list(v: &Value) -> Vec<String> {
     match v {
         Value::Sequence(items) => items.iter().filter_map(scalar_to_string).collect(),
@@ -239,14 +249,14 @@ fn string_list(v: &Value) -> Vec<String> {
     }
 }
 
-/// Contenuto di un task appena creato: solo frontmatter, nessun corpo.
-/// Un sottotask ha in più `depends_on` con il nome del file del task genitore.
+/// Content of a newly created task: frontmatter only, no body.
+/// A subtask additionally has `depends_on` with the file name of the parent task.
 pub fn render_new(title: &str, created: NaiveDate, parent: Option<&str>) -> String {
     render_frontmatter(title, created, None, parent, "\n")
 }
 
-/// Contenuto di una nota appena creata: come un task, ma senza `completed:` perché una nota
-/// non si completa.
+/// Content of a newly created note: like a task, but without `completed:` because a note
+/// cannot be completed.
 pub fn render_note(title: &str, created: NaiveDate) -> String {
     format!(
         "---\ntitle: {}\ncreated: {}\ntags: []\n---\n",
@@ -270,7 +280,7 @@ fn render_frontmatter(
         "tags: []".to_string(),
     ];
     if let Some(parent) = parent {
-        // Sempre tra apici singoli: valido in YAML qualunque sia il nome del file.
+        // Always in single quotes: valid YAML whatever the file name is.
         lines.push(format!("depends_on: ['{}']", parent.replace('\'', "''")));
     }
     lines.push("---".to_string());
@@ -288,15 +298,15 @@ fn completed_line(completed: Option<NaiveDate>) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
-    #[error("⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app")]
+    #[error("⚠ invalid YAML: fix the file in Sublime before editing it from the app")]
     InvalidFrontmatter,
-    #[error("non riesco a modificare `completed:` senza rischiare di rovinare il file")]
+    #[error("can't edit `completed:` without risking corrupting the file")]
     UnsafeEdit,
 }
 
-/// Imposta (`Some(data)`) o svuota (`None`) `completed:` modificando solo quella riga.
-/// `fallback_title` e `fallback_created` servono solo se il file non ha frontmatter:
-/// in quel caso il frontmatter viene aggiunto in testa e il corpo resta invariato.
+/// Sets (`Some(date)`) or clears (`None`) `completed:` by editing only that line.
+/// `fallback_title` and `fallback_created` are used only if the file has no frontmatter:
+/// in that case the frontmatter is prepended and the body is left unchanged.
 pub fn set_completed(
     content: &str,
     completed: Option<NaiveDate>,
@@ -314,7 +324,7 @@ pub fn set_completed(
     )
 }
 
-/// Imposta `priority:` modificando solo quella riga (stesse regole di `set_completed`).
+/// Sets `priority:` by editing only that line (same rules as `set_completed`).
 pub fn set_priority(
     content: &str,
     priority: Priority,
@@ -332,7 +342,7 @@ pub fn set_priority(
     )
 }
 
-/// Imposta `title:` modificando solo quella riga (stesse regole di `set_completed`).
+/// Sets `title:` by editing only that line (same rules as `set_completed`).
 pub fn set_title(
     content: &str,
     title: &str,
@@ -350,7 +360,56 @@ pub fn set_title(
     )
 }
 
-/// Campo del frontmatter con una lista di testi, riscrivibile dall'app.
+/// Sets (`Some`) or clears (`None`) `status:` by editing only that line (same rules as
+/// `set_completed`).
+pub fn set_status(
+    content: &str,
+    status: Option<Status>,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let line = match status {
+        Some(s) => format!("status: {}", s.as_yaml()),
+        None => "status:".to_string(),
+    };
+    set_field(
+        content,
+        "status",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.status == status,
+    )
+}
+
+/// Appends `## AI Report (<date>)` followed by `text` to the end of the body, separated by a
+/// blank line from what comes before. The rest of the file (frontmatter included) is unchanged.
+pub fn append_report(content: &str, date: NaiveDate, text: &str) -> String {
+    let eol = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = content.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    if !out.is_empty() {
+        out.push_str(eol);
+    }
+    out.push_str(&format!(
+        "## AI Report ({}){eol}{eol}",
+        date.format("%Y-%m-%d")
+    ));
+    let body = text.trim_matches(['\r', '\n']);
+    for line in body.lines() {
+        out.push_str(line);
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Frontmatter field holding a list of strings, rewritable by the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListField {
     Tags,
@@ -373,8 +432,8 @@ impl ListField {
     }
 }
 
-/// Riscrive il campo come lista su una riga. Una lista in stile blocco (più righe) non si può
-/// riscrivere toccando una riga sola: il controllo di rilettura la rifiuta con `UnsafeEdit`.
+/// Rewrites the field as a single-line list. A block-style list (several lines) can't be
+/// rewritten by touching a single line: the re-read check rejects it with `UnsafeEdit`.
 pub fn set_list(
     content: &str,
     field: ListField,
@@ -397,10 +456,10 @@ pub fn set_list(
     )
 }
 
-/// Il valore attuale di `key:` si riscrive senza perdere niente: assente, vuoto, testo, o lista
-/// di testi (senza spazi ai bordi), numeri e booleani. Il resto (un numero da solo, una mappa,
-/// elementi vuoti o annidati) letto come lista andrebbe perso. Il YAML non valido lo segnala
-/// `set_field`.
+/// The current value of `key:` can be rewritten without losing anything: missing, empty, text, or
+/// a list of strings (without surrounding spaces), numbers and booleans. Anything else (a lone
+/// number, a mapping, empty or nested items) would be lost when read as a list. Invalid YAML is
+/// reported by `set_field`.
 fn list_rewritable(content: &str, key: &str) -> bool {
     let Some(fm) = locate_frontmatter(content) else {
         return true;
@@ -421,8 +480,8 @@ fn list_rewritable(content: &str, key: &str) -> bool {
     }
 }
 
-/// Elemento di una lista YAML su una riga: così com'è se fatto solo di lettere, cifre, `_` e `-`
-/// (e non inizia con `-` né è `null`), altrimenti tra apici singoli.
+/// Item of a single-line YAML list: as is if made only of letters, digits, `_` and `-`
+/// (and it doesn't start with `-` and isn't `null`), otherwise in single quotes.
 fn flow_item(s: &str) -> String {
     let plain = !s.is_empty()
         && !s.starts_with('-')
@@ -436,9 +495,9 @@ fn flow_item(s: &str) -> String {
     }
 }
 
-/// Sostituisce (o aggiunge prima del `---` di chiusura) la riga `<key>:` con `line`.
-/// Se il file non ha frontmatter, ne aggiunge uno di default prima di farlo.
-/// `check` verifica che il risultato si rilegga con lo stato voluto: altrimenti `UnsafeEdit`.
+/// Replaces (or inserts before the closing `---`) the `<key>:` line with `line`.
+/// If the file has no frontmatter, a default one is added first.
+/// `check` verifies that the result re-reads with the desired state: otherwise `UnsafeEdit`.
 fn set_field(
     content: &str,
     key: &str,
@@ -454,7 +513,7 @@ fn set_field(
         }
         Some(_) => content,
         None => {
-            // Il BOM, se c'è, resta in testa al file; il frontmatter va subito dopo.
+            // The BOM, if present, stays at the start of the file; the frontmatter goes right after it.
             let (bom, body) = content.split_at(bom_len(content));
             let mut out = bom.to_string();
             out.push_str(&render_frontmatter(
@@ -471,7 +530,7 @@ fn set_field(
     };
     let fm = locate_frontmatter(content).ok_or(EditError::UnsafeEdit)?;
     let updated = replace_line(content, &fm, key, line);
-    // Rete di sicurezza: il risultato deve rileggersi con lo stato richiesto.
+    // Safety net: the result must re-read with the requested state.
     match parse_meta(&updated) {
         Parsed::Valid(meta) if check(&meta) => Ok(updated),
         _ => Err(EditError::UnsafeEdit),
@@ -500,14 +559,14 @@ fn replace_line(content: &str, fm: &Frontmatter, key: &str, new_line: &str) -> S
     out
 }
 
-/// Serializza una stringa come scalare YAML su una riga, con le virgolette se servono.
+/// Serializes a string as a single-line YAML scalar, quoted if needed.
 fn yaml_scalar(s: &str) -> String {
     serde_yaml_ng::to_string(s)
         .map(|y| y.trim_end().to_string())
         .unwrap_or_else(|_| format!("{s:?}"))
 }
 
-/// Nome file per un titolo: minuscolo, ASCII, `[a-z0-9]` separati da `-`.
+/// File name for a title: lowercase, ASCII, `[a-z0-9]` separated by `-`.
 pub fn slugify(title: &str) -> Option<String> {
     let ascii = deunicode::deunicode(title).to_lowercase();
     let mut slug = String::with_capacity(ascii.len());
@@ -533,31 +592,31 @@ mod tests {
     fn valid(content: &str) -> Meta {
         match parse_meta(content) {
             Parsed::Valid(m) => m,
-            Parsed::Invalid => panic!("atteso Valid per {content:?}"),
+            Parsed::Invalid => panic!("expected Valid for {content:?}"),
         }
     }
 
     #[test]
     fn no_frontmatter_gives_defaults() {
-        assert_eq!(valid("solo testo\n"), Meta::default());
+        assert_eq!(valid("just text\n"), Meta::default());
         assert_eq!(valid(""), Meta::default());
     }
 
     #[test]
     fn unclosed_fence_is_body() {
-        assert_eq!(valid("---\ntitle: x\nniente chiusura\n"), Meta::default());
+        assert_eq!(valid("---\ntitle: x\nno closing\n"), Meta::default());
     }
 
     #[test]
     fn parses_full_frontmatter() {
-        let m = valid("---\ntitle: Torta margherita\ncreated: 2026-12-10\ncompleted: 2026-12-11\ntags: [dolci, sabato]\n---\ncorpo\n");
+        let m = valid("---\ntitle: Sponge cake\ncreated: 2026-12-10\ncompleted: 2026-12-11\ntags: [desserts, saturday]\n---\nbody\n");
         assert_eq!(
             m,
             Meta {
-                title: Some("Torta margherita".into()),
+                title: Some("Sponge cake".into()),
                 created: Some(d(2026, 12, 10)),
                 completed: true,
-                tags: vec!["dolci".into(), "sabato".into()],
+                tags: vec!["desserts".into(), "saturday".into()],
                 assigned: vec![],
                 priority: Priority::Medium,
                 depends_on: vec![],
@@ -568,7 +627,7 @@ mod tests {
 
     #[test]
     fn empty_frontmatter_gives_defaults() {
-        assert_eq!(valid("---\n---\ncorpo\n"), Meta::default());
+        assert_eq!(valid("---\n---\nbody\n"), Meta::default());
     }
 
     #[test]
@@ -577,12 +636,12 @@ mod tests {
         assert!(!valid("---\ncompleted: ''\n---\n").completed);
         assert!(!valid("---\ncompleted: false\n---\n").completed);
         assert!(valid("---\ncompleted: 2026-01-02\n---\n").completed);
-        assert!(valid("---\ncompleted: si\n---\n").completed);
+        assert!(valid("---\ncompleted: done\n---\n").completed);
     }
 
     #[test]
     fn tolerant_fields() {
-        let m = valid("---\ntitle: '  '\ncreated: boh\ntags: a, b ,\nextra: 1\n---\n");
+        let m = valid("---\ntitle: '  '\ncreated: dunno\ntags: a, b ,\nextra: 1\n---\n");
         assert_eq!(m.title, None);
         assert_eq!(m.created, None);
         assert_eq!(m.tags, vec!["a".to_string(), "b".to_string()]);
@@ -590,33 +649,30 @@ mod tests {
 
     #[test]
     fn invalid_yaml_is_invalid() {
-        assert_eq!(
-            parse_meta("---\ntitle: [non chiuso\n---\n"),
-            Parsed::Invalid
-        );
-        assert_eq!(parse_meta("---\n- una\n- lista\n---\n"), Parsed::Invalid);
+        assert_eq!(parse_meta("---\ntitle: [unclosed\n---\n"), Parsed::Invalid);
+        assert_eq!(parse_meta("---\n- a\n- list\n---\n"), Parsed::Invalid);
     }
 
     #[test]
     fn render_new_has_expected_layout() {
         assert_eq!(
-            render_new("Torta margherita", d(2026, 12, 10), None),
-            "---\ntitle: Torta margherita\ncreated: 2026-12-10\ncompleted:\ntags: []\n---\n"
+            render_new("Sponge cake", d(2026, 12, 10), None),
+            "---\ntitle: Sponge cake\ncreated: 2026-12-10\ncompleted:\ntags: []\n---\n"
         );
     }
 
     #[test]
     fn render_new_round_trips_yaml_special_titles() {
         for title in [
-            "fattura: tizio",
-            "#urgente",
+            "invoice: someone",
+            "#urgent",
             "2026",
-            "l'apice \"doppio\"",
-            "- trattino",
+            "the quote's \"double\"",
+            "- dash",
             "yes",
         ] {
             let m = valid(&render_new(title, d(2026, 12, 10), None));
-            assert_eq!(m.title.as_deref(), Some(title), "titolo {title:?}");
+            assert_eq!(m.title.as_deref(), Some(title), "title {title:?}");
             assert_eq!(m.created, Some(d(2026, 12, 10)));
             assert!(!m.completed);
         }
@@ -625,40 +681,33 @@ mod tests {
     #[test]
     fn render_note_has_no_completed_line() {
         assert_eq!(
-            render_note("Razze di gatti", d(2026, 12, 10)),
-            "---\ntitle: Razze di gatti\ncreated: 2026-12-10\ntags: []\n---\n"
+            render_note("Cat breeds", d(2026, 12, 10)),
+            "---\ntitle: Cat breeds\ncreated: 2026-12-10\ntags: []\n---\n"
         );
-        let m = valid(&render_note("nota: con due punti", d(2026, 12, 10)));
-        assert_eq!(m.title.as_deref(), Some("nota: con due punti"));
+        let m = valid(&render_note("note: with a colon", d(2026, 12, 10)));
+        assert_eq!(m.title.as_deref(), Some("note: with a colon"));
     }
 
     #[test]
     fn render_new_subtask_depends_on_parent_file() {
         assert_eq!(
-            render_new("Sfamare gatto", d(2026, 12, 10), Some("comprare-gatto.md")),
-            "---\ntitle: Sfamare gatto\ncreated: 2026-12-10\ncompleted:\ntags: []\ndepends_on: ['comprare-gatto.md']\n---\n"
+            render_new("Feed cat", d(2026, 12, 10), Some("buy-cat.md")),
+            "---\ntitle: Feed cat\ncreated: 2026-12-10\ncompleted:\ntags: []\ndepends_on: ['buy-cat.md']\n---\n"
         );
-        for parent in ["l'apice.md", "a, b.md", "[x] #1.md", "yes.md"] {
-            let m = valid(&render_new("figlio", d(2026, 12, 10), Some(parent)));
-            assert_eq!(
-                m.depends_on,
-                vec![parent.to_string()],
-                "genitore {parent:?}"
-            );
+        for parent in ["it's.md", "a, b.md", "[x] #1.md", "yes.md"] {
+            let m = valid(&render_new("child", d(2026, 12, 10), Some(parent)));
+            assert_eq!(m.depends_on, vec![parent.to_string()], "parent {parent:?}");
         }
     }
 
     #[test]
     fn slugify_cases() {
+        assert_eq!(slugify("Sponge Cake").as_deref(), Some("sponge-cake"));
         assert_eq!(
-            slugify("Torta Margherita").as_deref(),
-            Some("torta-margherita")
+            slugify("Café & croissant!").as_deref(),
+            Some("cafe-croissant")
         );
-        assert_eq!(
-            slugify("Caffè & cornetto!").as_deref(),
-            Some("caffe-cornetto")
-        );
-        assert_eq!(slugify("  Città 2  ").as_deref(), Some("citta-2"));
+        assert_eq!(slugify("  Naïve 2  ").as_deref(), Some("naive-2"));
         assert_eq!(slugify("a/b"), Some("a-b".to_string()));
         assert_eq!(slugify("  --  "), None);
         assert_eq!(slugify("!!!"), None);
@@ -677,7 +726,8 @@ mod tests {
 
     #[test]
     fn toggle_only_touches_completed_line() {
-        let original = "---\n# nota\ntitle: Torta\ncompleted:\npriorita: alta\ntags: [a]\n---\n\ncorpo *libero*\n";
+        let original =
+            "---\n# note\ntitle: Cake\ncompleted:\nurgency: high\ntags: [a]\n---\n\nfree *body*\n";
         let done = set(original, true).unwrap();
         assert_eq!(
             done,
@@ -688,29 +738,29 @@ mod tests {
 
     #[test]
     fn toggle_preserves_crlf_and_extra_fields() {
-        let original = "---\r\ntitle: x\r\ncompleted:\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n";
+        let original = "---\r\ntitle: x\r\ncompleted:\r\nfoo: bar # comment\r\n---\r\nbody\r\n";
         let done = set(original, true).unwrap();
         assert_eq!(
             done,
-            "---\r\ntitle: x\r\ncompleted: 2026-12-10\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n"
+            "---\r\ntitle: x\r\ncompleted: 2026-12-10\r\nfoo: bar # comment\r\n---\r\nbody\r\n"
         );
         assert_eq!(set(&done, false).unwrap(), original);
     }
 
     #[test]
     fn missing_completed_line_is_inserted_before_closing_fence() {
-        let done = set("---\ntitle: x\n---\ncorpo\n", true).unwrap();
-        assert_eq!(done, "---\ntitle: x\ncompleted: 2026-12-10\n---\ncorpo\n");
+        let done = set("---\ntitle: x\n---\nbody\n", true).unwrap();
+        assert_eq!(done, "---\ntitle: x\ncompleted: 2026-12-10\n---\nbody\n");
         let done = set("---\n---\n", true).unwrap();
         assert_eq!(done, "---\ncompleted: 2026-12-10\n---\n");
     }
 
     #[test]
     fn file_without_frontmatter_gets_one_and_keeps_body() {
-        let done = set("comprare:\n- latte\n", true).unwrap();
+        let done = set("buy:\n- milk\n", true).unwrap();
         assert_eq!(
             done,
-            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted: 2026-12-10\ntags: []\n---\ncomprare:\n- latte\n"
+            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted: 2026-12-10\ntags: []\n---\nbuy:\n- milk\n"
         );
     }
 
@@ -724,8 +774,8 @@ mod tests {
 
     #[test]
     fn multiline_completed_value_is_refused_not_corrupted() {
-        // `completed:` seguito da una lista su più righe: svuotare solo la prima riga
-        // non toglie la spunta, quindi la rete di sicurezza deve rifiutare la modifica.
+        // `completed:` followed by a multi-line list: clearing only the first line
+        // doesn't uncheck it, so the safety net must reject the edit.
         assert_eq!(
             set("---\ncompleted:\n  - x\n---\n", false),
             Err(EditError::UnsafeEdit)
@@ -746,12 +796,12 @@ mod tests {
             done,
             "\u{feff}---\ntitle: X\ncompleted: 2026-12-10\n---\nbody\n"
         );
-        let done = set("\u{feff}solo corpo\n", true).unwrap();
+        let done = set("\u{feff}body only\n", true).unwrap();
         assert!(
             done.starts_with("\u{feff}---\ntitle: fallback\n"),
             "{done:?}"
         );
-        assert!(done.ends_with("---\nsolo corpo\n"), "{done:?}");
+        assert!(done.ends_with("---\nbody only\n"), "{done:?}");
     }
 
     #[test]
@@ -768,22 +818,22 @@ mod tests {
         );
         assert_eq!(valid("---\npriority:\n---\n").priority, Priority::Medium);
         assert_eq!(
-            valid("---\npriority: urgente\n---\n").priority,
+            valid("---\npriority: urgent\n---\n").priority,
             Priority::Medium
         );
         assert_eq!(valid("---\ntitle: x\n---\n").priority, Priority::Medium);
-        assert_eq!(valid("niente frontmatter\n").priority, Priority::Medium);
+        assert_eq!(valid("no frontmatter\n").priority, Priority::Medium);
     }
 
     #[test]
     fn depends_on_accepts_both_key_spellings_lists_and_strings() {
         assert_eq!(
-            valid("---\ndepends_on: ['comprare-gatto.md', cuccia]\n---\n").depends_on,
-            vec!["comprare-gatto.md".to_string(), "cuccia".to_string()]
+            valid("---\ndepends_on: ['buy-cat.md', kennel]\n---\n").depends_on,
+            vec!["buy-cat.md".to_string(), "kennel".to_string()]
         );
         assert_eq!(
-            valid("---\ndepends on: ['comprare-gatto.md']\n---\n").depends_on,
-            vec!["comprare-gatto.md".to_string()]
+            valid("---\ndepends on: ['buy-cat.md']\n---\n").depends_on,
+            vec!["buy-cat.md".to_string()]
         );
         assert_eq!(
             valid("---\ndepends_on: a.md, b\n---\n").depends_on,
@@ -807,47 +857,44 @@ mod tests {
 
     #[test]
     fn set_priority_only_touches_priority_line() {
-        let original = "---\n# nota\ntitle: x\npriority: HIGH\ncompleted:\n---\ncorpo\n";
+        let original = "---\n# note\ntitle: x\npriority: HIGH\ncompleted:\n---\nbody\n";
         let low = set_prio(original, Priority::Low).unwrap();
         assert_eq!(low, original.replace("priority: HIGH\n", "priority: low\n"));
     }
 
     #[test]
     fn set_priority_inserts_missing_line_and_keeps_crlf() {
-        let done = set_prio("---\r\ntitle: x\r\n---\r\ncorpo\r\n", Priority::High).unwrap();
-        assert_eq!(
-            done,
-            "---\r\ntitle: x\r\npriority: high\r\n---\r\ncorpo\r\n"
-        );
+        let done = set_prio("---\r\ntitle: x\r\n---\r\nbody\r\n", Priority::High).unwrap();
+        assert_eq!(done, "---\r\ntitle: x\r\npriority: high\r\n---\r\nbody\r\n");
     }
 
     #[test]
     fn set_priority_adds_frontmatter_when_missing() {
-        let done = set_prio("solo corpo\n", Priority::High).unwrap();
+        let done = set_prio("body only\n", Priority::High).unwrap();
         assert_eq!(
             done,
-            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted:\ntags: []\npriority: high\n---\nsolo corpo\n"
+            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted:\ntags: []\npriority: high\n---\nbody only\n"
         );
         assert!(!valid(&done).completed);
     }
 
     #[test]
     fn set_title_only_touches_title_line_and_quotes_when_needed() {
-        let original = "---\ntitle: x\ncreated: 2026-01-01\n---\ncorpo\n";
-        let done = set_title(original, "nuovo: titolo", "f", d(2026, 1, 1)).unwrap();
+        let original = "---\ntitle: x\ncreated: 2026-01-01\n---\nbody\n";
+        let done = set_title(original, "new: title", "f", d(2026, 1, 1)).unwrap();
         assert_eq!(
             done,
-            "---\ntitle: 'nuovo: titolo'\ncreated: 2026-01-01\n---\ncorpo\n"
+            "---\ntitle: 'new: title'\ncreated: 2026-01-01\n---\nbody\n"
         );
-        assert_eq!(valid(&done).title.as_deref(), Some("nuovo: titolo"));
+        assert_eq!(valid(&done).title.as_deref(), Some("new: title"));
     }
 
     #[test]
     fn set_title_adds_frontmatter_when_missing() {
-        let done = set_title("solo corpo\n", "nuovo", "f", d(2026, 1, 1)).unwrap();
+        let done = set_title("body only\n", "new", "f", d(2026, 1, 1)).unwrap();
         assert_eq!(
             done,
-            "---\ntitle: nuovo\ncreated: 2026-01-01\ncompleted:\ntags: []\n---\nsolo corpo\n"
+            "---\ntitle: new\ncreated: 2026-01-01\ncompleted:\ntags: []\n---\nbody only\n"
         );
     }
 
@@ -857,10 +904,10 @@ mod tests {
             set_title("---\ntitle: [x\n---\n", "y", "f", d(2026, 1, 1)),
             Err(EditError::InvalidFrontmatter)
         );
-        // Titolo su più righe: sostituire solo la prima lascerebbe il resto appeso.
+        // Multi-line title: replacing only the first line would leave the rest dangling.
         assert_eq!(
             set_title(
-                "---\ntitle: >\n  lungo\n  titolo\n---\n",
+                "---\ntitle: >\n  long\n  title\n---\n",
                 "y",
                 "f",
                 d(2026, 1, 1)
@@ -880,12 +927,12 @@ mod tests {
     #[test]
     fn parses_assigned_as_list_or_text() {
         assert_eq!(
-            valid("---\nassigned: [pippo, AI]\n---\n").assigned,
-            vec!["pippo".to_string(), "AI".to_string()]
+            valid("---\nassigned: [alice, AI]\n---\n").assigned,
+            vec!["alice".to_string(), "AI".to_string()]
         );
         assert_eq!(
-            valid("---\nassigned: pippo, pluto\n---\n").assigned,
-            vec!["pippo".to_string(), "pluto".to_string()]
+            valid("---\nassigned: alice, bob\n---\n").assigned,
+            vec!["alice".to_string(), "bob".to_string()]
         );
         assert!(valid("---\nassigned:\n---\n").assigned.is_empty());
     }
@@ -902,37 +949,37 @@ mod tests {
             valid("---\nstatus: FAILED\n---\n").status,
             Some(Status::Failed)
         );
-        assert_eq!(valid("---\nstatus: boh\n---\n").status, None);
+        assert_eq!(valid("---\nstatus: dunno\n---\n").status, None);
         assert_eq!(valid("---\nstatus:\n---\n").status, None);
     }
 
     #[test]
     fn set_tags_rewrites_flow_list_and_quotes_odd_tags() {
-        let original = "---\ntitle: T\ntags: [gatto]\n---\ncorpo\n";
-        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        let original = "---\ntitle: T\ntags: [cat]\n---\nbody\n";
+        let tags = vec!["cat".to_string(), "AI".to_string()];
         assert_eq!(
             set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)).unwrap(),
-            "---\ntitle: T\ntags: [gatto, AI]\n---\ncorpo\n"
+            "---\ntitle: T\ntags: [cat, AI]\n---\nbody\n"
         );
         assert_eq!(
             set_list(original, ListField::Tags, &[], "f", d(2026, 1, 1)).unwrap(),
-            "---\ntitle: T\ntags: []\n---\ncorpo\n"
+            "---\ntitle: T\ntags: []\n---\nbody\n"
         );
-        let odd: Vec<String> = ["a, b", "l'apice", "#x", "null", "2026", "città", "-x"]
+        let odd: Vec<String> = ["a, b", "it's", "#x", "null", "2026", "café", "-x"]
             .map(String::from)
             .to_vec();
         let out = set_list(original, ListField::Tags, &odd, "f", d(2026, 1, 1)).unwrap();
         assert_eq!(valid(&out).tags, odd, "{out}");
-        assert!(out.ends_with("---\ncorpo\n"));
+        assert!(out.ends_with("---\nbody\n"));
     }
 
     #[test]
     fn set_list_writes_assigned_without_touching_tags() {
-        let original = "---\ntitle: T\ntags: [gatto]\nassigned: [pippo]\n---\n";
-        let who = vec!["pippo".to_string(), "AI".to_string()];
+        let original = "---\ntitle: T\ntags: [cat]\nassigned: [alice]\n---\n";
+        let who = vec!["alice".to_string(), "AI".to_string()];
         assert_eq!(
             set_list(original, ListField::Assigned, &who, "f", d(2026, 1, 1)).unwrap(),
-            "---\ntitle: T\ntags: [gatto]\nassigned: [pippo, AI]\n---\n"
+            "---\ntitle: T\ntags: [cat]\nassigned: [alice, AI]\n---\n"
         );
         assert_eq!(
             set_list(
@@ -959,8 +1006,8 @@ mod tests {
 
     #[test]
     fn set_tags_refuses_block_style_list() {
-        let original = "---\ntitle: T\ntags:\n  - gatto\n---\n";
-        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        let original = "---\ntitle: T\ntags:\n  - cat\n---\n";
+        let tags = vec!["cat".to_string(), "AI".to_string()];
         assert_eq!(
             set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)),
             Err(EditError::UnsafeEdit)
@@ -996,5 +1043,60 @@ mod tests {
                 "{original:?}"
             );
         }
+    }
+    #[test]
+    fn set_status_adds_replaces_and_clears_only_that_line() {
+        let original = "---\ntitle: T\nassigned: [AI]\n---\nBody\n";
+        let working = set_status(original, Some(Status::Working), "x", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            working,
+            "---\ntitle: T\nassigned: [AI]\nstatus: working\n---\nBody\n"
+        );
+        let review = set_status(&working, Some(Status::Review), "x", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            review,
+            "---\ntitle: T\nassigned: [AI]\nstatus: review\n---\nBody\n"
+        );
+        let cleared = set_status(&review, None, "x", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            cleared,
+            "---\ntitle: T\nassigned: [AI]\nstatus:\n---\nBody\n"
+        );
+        assert_eq!(valid(&cleared).status, None);
+    }
+
+    #[test]
+    fn set_status_refuses_invalid_yaml() {
+        assert_eq!(
+            set_status(
+                "---\ntitle: [x\n---\n",
+                Some(Status::Working),
+                "x",
+                d(2026, 1, 1)
+            ),
+            Err(EditError::InvalidFrontmatter)
+        );
+    }
+
+    #[test]
+    fn append_report_adds_heading_after_a_blank_line() {
+        let out = append_report("---\ntitle: T\n---\nBody", d(2026, 12, 10), "done\n- a\n\n");
+        assert_eq!(
+            out,
+            "---\ntitle: T\n---\nBody\n\n## AI Report (2026-12-10)\n\ndone\n- a\n"
+        );
+        assert_eq!(valid(&out).title.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn append_report_keeps_crlf_and_works_without_frontmatter() {
+        assert_eq!(
+            append_report("line\r\n", d(2026, 12, 10), "ok"),
+            "line\r\n\r\n## AI Report (2026-12-10)\r\n\r\nok\r\n"
+        );
+        assert_eq!(
+            append_report("", d(2026, 12, 10), "ok"),
+            "## AI Report (2026-12-10)\n\nok\n"
+        );
     }
 }

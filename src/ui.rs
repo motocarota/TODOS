@@ -1,13 +1,13 @@
-//! Rendering della TUI a partire dallo stato `App`.
+//! Renders the TUI from the `App` state.
 //!
 //! ```text
-//! ┌ Progetti ─┐┌ <progetto> ──────────┐   40% dell'altezza
-//! └───────────┘└──────────────────────┘   colonne 30/70
-//! ┌ <file del task selezionato> ──────┐
-//! │ contenuto grezzo                  │   60% dell'altezza
+//! ┌ Projects ─┐┌ <project> ───────────┐   40% of the height
+//! └───────────┘└──────────────────────┘   columns 30/70
+//! ┌ <file of the selected task> ──────┐
+//! │ raw content                       │   60% of the height
 //! └───────────────────────────────────┘
-//!  riga di stato
-//!  riga di aiuto
+//!  status line
+//!  help line
 //! ```
 
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -20,7 +20,7 @@ use crate::app::{App, Focus, InputKind, Mode};
 use crate::store::{TaskEntry, NOTES_DIR};
 use crate::task::Status;
 
-/// Colore del bordo del pannello che ha il focus.
+/// Border color of the focused panel.
 const FOCUS: Color = Color::Cyan;
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -54,7 +54,7 @@ fn panel(title: String, focused: bool) -> Block<'static> {
     }
 }
 
-/// Lista con il marcatore `> ` sulla riga selezionata; in negativo solo se il pannello ha il focus.
+/// List with the `> ` marker on the selected row; reversed only if the panel has focus.
 fn render_list(
     frame: &mut Frame,
     area: Rect,
@@ -103,11 +103,11 @@ fn render_projects(frame: &mut Frame, app: &App, area: Rect) {
     render_list(
         frame,
         area,
-        panel("Progetti".into(), focused),
+        panel("Projects".into(), focused),
         items,
         app.project_sel,
         focused,
-        "Nessun progetto: premi n per crearne uno",
+        "No projects: press n to create one",
     );
 }
 
@@ -118,7 +118,7 @@ fn render_tasks(frame: &mut Frame, app: &App, area: Rect) {
         .map_or_else(|| "Task".to_string(), |p| p.name.clone());
     let (items, selected_row) = task_rows(app);
     let hint = if app.selected_project().is_some() {
-        "Nessun task: premi n per crearne uno"
+        "No tasks: press n to create one"
     } else {
         ""
     };
@@ -135,7 +135,7 @@ fn render_tasks(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Preview;
-    // Per le note anche la cartella, così si vede che il file sta in `NOTES/`.
+    // For notes also the folder, so it's clear the file lives in `NOTES/`.
     let title = app
         .selected_task()
         .and_then(|t| {
@@ -146,22 +146,22 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
                 name
             })
         })
-        .unwrap_or_else(|| "Anteprima".to_string());
+        .unwrap_or_else(|| "Preview".to_string());
     let block = panel(title, focused);
     let paragraph = match &app.preview {
         Some(text) => Paragraph::new(text.replace('\t', "    "))
             .wrap(Wrap { trim: false })
             .scroll((app.preview_scroll, 0)),
-        None => Paragraph::new("Nessun task selezionato").style(Style::new().fg(Color::DarkGray)),
+        None => Paragraph::new("No task selected").style(Style::new().fg(Color::DarkGray)),
     };
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, IN LAVORAZIONE,
-/// DA TESTARE, NOTE, COMPLETATI) seguita dai suoi task.
-/// Il gruppo lo decidono solo i task di primo livello: quelli annidati seguono chi li richiede,
-/// rientrati di due spazi per livello.
-/// Restituisce anche la riga a cui corrisponde `app.task_sel`, che conta solo i task.
+/// Rows of the task panel: one header per group (HIGH, MEDIUM, LOW, IN PROGRESS,
+/// TO TEST, NOTES, COMPLETED) followed by its tasks.
+/// Only top-level tasks decide the group: nested ones follow the task that requires them,
+/// indented by two spaces per level.
+/// Also returns the row that `app.task_sel` maps to, which counts only tasks.
 fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     let header_style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
     let mut items = Vec::new();
@@ -170,7 +170,7 @@ fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     for (i, row) in app.tasks.iter().enumerate() {
         let t = &row.task;
         if row.depth == 0 {
-            let group = if t.note { "NOTE" } else { t.group().label() };
+            let group = if t.note { "NOTES" } else { t.group().label() };
             if current_group != Some(group) {
                 items.push(ListItem::new(Line::from(group).style(header_style)));
                 current_group = Some(group);
@@ -221,11 +221,11 @@ fn status_line(app: &App) -> Line<'static> {
     match &app.mode {
         Mode::Input { kind, buffer } => {
             let label = match kind {
-                InputKind::Project => "Nuovo progetto".to_string(),
-                InputKind::Task => "Nuovo task".to_string(),
-                InputKind::Subtask { title, .. } => format!("Nuovo sottotask di \"{title}\""),
-                InputKind::Note => "Nuova nota".to_string(),
-                InputKind::Rename { .. } => "Rinomina".to_string(),
+                InputKind::Project => "New project".to_string(),
+                InputKind::Task => "New task".to_string(),
+                InputKind::Subtask { title, .. } => format!("New subtask of \"{title}\""),
+                InputKind::Note => "New note".to_string(),
+                InputKind::Rename { .. } => "Rename".to_string(),
             };
             let mut text = format!("{label}: {buffer}█");
             if let Some(err) = &app.status {
@@ -240,30 +240,30 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-/// Scorciatoie del contesto attuale. Se non stanno in `width` colonne vanno a capo,
-/// spezzando solo tra una scorciatoia e l'altra.
+/// Shortcuts for the current context. If they don't fit in `width` columns they wrap,
+/// breaking only between one shortcut and the next.
 fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let completed = if app.hide_completed {
-        "c mostra completati"
+        "c show completed"
     } else {
-        "c nascondi completati"
+        "c hide completed"
     };
     let notes = if app.hide_notes {
-        "a mostra note"
+        "a show notes"
     } else {
-        "a nascondi note"
+        "a hide notes"
     };
     let text = match (&app.mode, app.focus) {
-        (Mode::Input { .. }, _) => "⏎ conferma  esc annulla".to_string(),
-        (Mode::Confirm { .. }, _) => "y conferma  qualsiasi altro tasto annulla".to_string(),
+        (Mode::Input { .. }, _) => "⏎ confirm  esc cancel".to_string(),
+        (Mode::Confirm { .. }, _) => "y confirm  any other key cancels".to_string(),
         (Mode::Normal, Focus::Projects) => {
-            format!("hjkl naviga  n nuovo progetto  A nuova nota  d elimina  {completed}  {notes}  q esci")
+            format!("hjkl navigate  n new project  A new note  d delete  {completed}  {notes}  q quit")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  x assegna ad AI  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
+            "hjkl navigate  ␣ complete  p priority  x assign to AI  r rename  ⏎ open  n new  N subtask  A new note  d delete  {completed}  {notes}  q quit"
         ),
         (Mode::Normal, Focus::Preview) => {
-            "jk scorri  h indietro  ␣ completa  p priorità  x assegna ad AI  r rinomina  ⏎ apri  d elimina  q esci".to_string()
+            "jk scroll  h back  ␣ complete  p priority  x assign to AI  r rename  ⏎ open  d delete  q quit".to_string()
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -319,15 +319,15 @@ mod tests {
         screen
             .lines()
             .position(|l| l.contains(needle))
-            .unwrap_or_else(|| panic!("{needle:?} non trovato in:\n{screen}"))
+            .unwrap_or_else(|| panic!("{needle:?} not found in:\n{screen}"))
     }
 
-    /// Colonna (in caratteri) di `needle` nella riga `row`.
+    /// Column (in characters) of `needle` in row `row`.
     fn col_of(screen: &str, row: usize, needle: &str) -> usize {
         let line = screen.lines().nth(row).unwrap();
         let byte = line
             .find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} non trovato in {line:?}"));
+            .unwrap_or_else(|| panic!("{needle:?} not found in {line:?}"));
         line[..byte].chars().count()
     }
 
@@ -336,14 +336,14 @@ mod tests {
         let dir = fixture_root();
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
-        let top = line_of(&s, "Progetti");
+        let top = line_of(&s, "Projects");
         assert_eq!(top, 0, "{s}");
         assert!(col_of(&s, top, "General") >= (W as usize) * 30 / 100, "{s}");
         let preview = line_of(&s, "a.md");
-        assert!(preview > line_of(&s, "comprare un gatto"), "{s}");
+        assert!(preview > line_of(&s, "buy a cat"), "{s}");
         assert!(
             preview < (H as usize) / 2,
-            "l'anteprima occupa la parte bassa:\n{s}"
+            "the preview takes the lower part:\n{s}"
         );
     }
 
@@ -352,30 +352,30 @@ mod tests {
         let dir = fixture_root();
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
-        assert!(s.contains("> General  2/3"), "{s}");
-        assert!(s.contains("  Spesa    1/1"), "{s}");
+        assert!(s.contains("> General   2/3"), "{s}");
+        assert!(s.contains("  Shopping  1/1"), "{s}");
     }
 
     #[test]
     fn tasks_panel_groups_by_priority_with_tags() {
         let dir = fixture_root();
         write(
-            &dir.path().join("General/urgente.md"),
-            "---\ntitle: urgente\npriority: high\n---\n",
+            &dir.path().join("General/urgent.md"),
+            "---\ntitle: urgent\npriority: high\n---\n",
         );
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         let order = [
             line_of(&s, "HIGH"),
-            line_of(&s, "> [ ] urgente"),
+            line_of(&s, "> [ ] urgent"),
             line_of(&s, "MEDIUM"),
-            line_of(&s, "  [ ] comprare le crocchette  #gatto"),
-            line_of(&s, "  [ ] ⚠ rotto"),
-            line_of(&s, "COMPLETATI"),
-            line_of(&s, "  [x] comprare un gatto  #gatto"),
+            line_of(&s, "  [ ] buy cat food  #cat"),
+            line_of(&s, "  [ ] ⚠ broken"),
+            line_of(&s, "COMPLETED"),
+            line_of(&s, "  [x] buy a cat  #cat"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(!s.contains("LOW"), "i gruppi vuoti non compaiono:\n{s}");
+        assert!(!s.contains("LOW"), "empty groups don't show up:\n{s}");
     }
 
     #[test]
@@ -383,24 +383,21 @@ mod tests {
         let dir = fixture_root();
         write(
             &dir.path().join("General/a.md"),
-            "---\ntitle: comprare le crocchette\ntags: [gatto]\nassigned: [pippo, pluto]\n---\n",
+            "---\ntitle: buy cat food\ntags: [cat]\nassigned: [alice, bob]\n---\n",
         );
         write(
             &dir.path().join("General/solo.md"),
-            "---\ntitle: solo\nassigned: pippo\n---\n",
+            "---\ntitle: solo\nassigned: alice\n---\n",
         );
         write(
             &dir.path().join("General/NOTES/n.md"),
-            "---\ntitle: nota\nassigned: [pluto]\n---\n",
+            "---\ntitle: note\nassigned: [bob]\n---\n",
         );
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
-        assert!(
-            s.contains("[ ] comprare le crocchette  #gatto @pippo @pluto"),
-            "{s}"
-        );
-        assert!(s.contains("[ ] solo  @pippo"), "{s}");
-        assert!(s.contains("  nota  @pluto"), "{s}");
+        assert!(s.contains("[ ] buy cat food  #cat @alice @bob"), "{s}");
+        assert!(s.contains("[ ] solo  @alice"), "{s}");
+        assert!(s.contains("  note  @bob"), "{s}");
     }
 
     #[test]
@@ -408,17 +405,17 @@ mod tests {
         let dir = fixture_root();
         write(
             &dir.path().join("General/c.md"),
-            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends_on: [b]\n---\n",
+            "---\ntitle: pet the cat\ncreated: 2026-01-05\ndepends_on: [b]\n---\n",
         );
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         let order = [
             line_of(&s, "MEDIUM"),
-            line_of(&s, "> [ ] comprare le crocchette  #gatto"),
-            line_of(&s, "  [ ] ⚠ rotto"),
-            line_of(&s, "COMPLETATI"),
-            line_of(&s, "  [x] comprare un gatto  #gatto"),
-            line_of(&s, "    [ ] accarezzare"),
+            line_of(&s, "> [ ] buy cat food  #cat"),
+            line_of(&s, "  [ ] ⚠ broken"),
+            line_of(&s, "COMPLETED"),
+            line_of(&s, "  [x] buy a cat  #cat"),
+            line_of(&s, "    [ ] pet the cat"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
     }
@@ -429,11 +426,8 @@ mod tests {
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l'), Down, Down]);
         let s = screen(&app);
-        assert!(s.contains("> [x] comprare un gatto"), "{s}");
-        assert!(
-            !s.contains("> COMPLETATI") && !s.contains("> MEDIUM"),
-            "{s}"
-        );
+        assert!(s.contains("> [x] buy a cat"), "{s}");
+        assert!(!s.contains("> COMPLETED") && !s.contains("> MEDIUM"), "{s}");
     }
 
     #[test]
@@ -447,7 +441,7 @@ mod tests {
             s.lines()
                 .nth(title + 2)
                 .unwrap()
-                .contains("title: comprare le crocchette"),
+                .contains("title: buy cat food"),
             "{s}"
         );
         press(&mut app, &[Char('l'), Down, Down]);
@@ -475,11 +469,11 @@ mod tests {
     #[test]
     fn long_preview_lines_wrap() {
         let dir = fixture_root();
-        let long = format!("{} FINE\n", "parola ".repeat(30));
-        write(&dir.path().join("Spesa/latte.md"), &long);
+        let long = format!("{} END\n", "word ".repeat(30));
+        write(&dir.path().join("Shopping/milk.md"), &long);
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down]);
-        assert!(screen(&app).contains("FINE"));
+        assert!(screen(&app).contains("END"));
     }
 
     #[test]
@@ -505,12 +499,12 @@ mod tests {
     #[test]
     fn empty_project_shows_hints() {
         let dir = fixture_root();
-        std::fs::create_dir(dir.path().join("Vuoto")).unwrap();
+        std::fs::create_dir(dir.path().join("Void")).unwrap();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Down]);
         let s = screen(&app);
-        assert!(s.contains("Nessun task: premi n per crearne uno"), "{s}");
-        assert!(s.contains("Nessun task selezionato"), "{s}");
+        assert!(s.contains("No tasks: press n to create one"), "{s}");
+        assert!(s.contains("No task selected"), "{s}");
     }
 
     #[test]
@@ -518,20 +512,20 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
-        assert!(s.contains("n nuovo progetto"), "{s}");
-        assert!(s.contains("q esci"), "{s}");
+        assert!(s.contains("n new project"), "{s}");
+        assert!(s.contains("q quit"), "{s}");
         press(&mut app, &[Char('l')]);
         let s = screen(&app);
-        assert!(s.contains("␣ completa"), "{s}");
-        assert!(s.contains("c nascondi completati"), "{s}");
+        assert!(s.contains("␣ complete"), "{s}");
+        assert!(s.contains("c hide completed"), "{s}");
         assert!(
-            s.contains("q esci"),
-            "la riga di aiuto va a capo invece di tagliarsi: {s}"
+            s.contains("q quit"),
+            "the help line wraps instead of being cut: {s}"
         );
         press(&mut app, &[Char('c')]);
-        assert!(screen(&app).contains("c mostra completati"));
+        assert!(screen(&app).contains("c show completed"));
         press(&mut app, &[Char('l')]);
-        assert!(screen(&app).contains("jk scorri"));
+        assert!(screen(&app).contains("jk scroll"));
     }
 
     #[test]
@@ -539,12 +533,12 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l'), Char('n')]);
-        type_text(&mut app, "tor");
-        assert!(screen(&app).contains("Nuovo task: tor█"));
+        type_text(&mut app, "cak");
+        assert!(screen(&app).contains("New task: cak█"));
         press(&mut app, &[Esc, Char('d')]);
-        assert!(screen(&app).contains("Spostare \"comprare le crocchette\" nel Cestino? (y/n)"));
+        assert!(screen(&app).contains("Move \"buy cat food\" to the Trash? (y/n)"));
         press(&mut app, &[Char('n')]);
-        assert!(screen(&app).contains("Annullato"));
+        assert!(screen(&app).contains("Cancelled"));
     }
 
     #[test]
@@ -552,14 +546,11 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l')]);
-        assert!(screen(&app).contains("N sottotask"));
+        assert!(screen(&app).contains("N subtask"));
         press(&mut app, &[Char('N')]);
         type_text(&mut app, "sf");
         let s = screen(&app);
-        assert!(
-            s.contains("Nuovo sottotask di \"comprare le crocchette\": sf█"),
-            "{s}"
-        );
+        assert!(s.contains("New subtask of \"buy cat food\": sf█"), "{s}");
     }
 
     #[test]
@@ -567,38 +558,38 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l')]);
-        assert!(screen(&app).contains("r rinomina"));
+        assert!(screen(&app).contains("r rename"));
         press(&mut app, &[Char('r')]);
         let s = screen(&app);
-        assert!(s.contains("Rinomina: comprare le crocchette█"), "{s}");
+        assert!(s.contains("Rename: buy cat food█"), "{s}");
     }
 
     #[test]
     fn notes_have_their_own_group_without_checkbox() {
         let dir = fixture_root();
         write(
-            &dir.path().join("General/NOTES/razze.md"),
-            "---\ntitle: razze di gatti\ntags: [gatto]\n---\n",
+            &dir.path().join("General/NOTES/breeds.md"),
+            "---\ntitle: cat breeds\ntags: [cat]\n---\n",
         );
         let mut app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         let order = [
             line_of(&s, "MEDIUM"),
-            line_of(&s, "  [ ] ⚠ rotto"),
-            line_of(&s, "NOTE"),
-            line_of(&s, "  razze di gatti  #gatto"),
-            line_of(&s, "COMPLETATI"),
+            line_of(&s, "  [ ] ⚠ broken"),
+            line_of(&s, "NOTES"),
+            line_of(&s, "  cat breeds  #cat"),
+            line_of(&s, "COMPLETED"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(!s.contains("] razze"), "{s}");
+        assert!(!s.contains("] cat breeds"), "{s}");
         press(&mut app, &[Char('l'), Down, Down]);
         let s = screen(&app);
-        assert!(s.contains("> razze di gatti"), "{s}");
-        assert!(s.contains("NOTES/razze.md"), "{s}");
+        assert!(s.contains("> cat breeds"), "{s}");
+        assert!(s.contains("NOTES/breeds.md"), "{s}");
         press(&mut app, &[Char('a')]);
         let s = screen(&app);
-        assert!(!s.contains("NOTE") && !s.contains("razze"), "{s}");
-        assert!(s.contains("a mostra note"), "{s}");
+        assert!(!s.contains("NOTES") && !s.contains("breeds"), "{s}");
+        assert!(s.contains("a show notes"), "{s}");
     }
 
     #[test]
@@ -607,12 +598,12 @@ mod tests {
         let mut app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         assert!(
-            s.contains("A nuova nota") && s.contains("a nascondi note"),
+            s.contains("A new note") && s.contains("a hide notes"),
             "{s}"
         );
         press(&mut app, &[Char('A')]);
-        type_text(&mut app, "raz");
-        assert!(screen(&app).contains("Nuova nota: raz█"));
+        type_text(&mut app, "cat");
+        assert!(screen(&app).contains("New note: cat█"));
     }
 
     #[test]
@@ -620,7 +611,7 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('c')]);
-        assert!(!screen(&app).contains("COMPLETATI"));
+        assert!(!screen(&app).contains("COMPLETED"));
     }
 
     fn screen_sized(app: &App, width: u16, height: u16) -> String {
@@ -645,46 +636,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = dir.path().join("General");
         write(
-            &g.join("basso.md"),
-            "---\ntitle: basso\npriority: low\n---\n",
+            &g.join("minor.md"),
+            "---\ntitle: minor\npriority: low\n---\n",
         );
         write(
-            &g.join("coda.md"),
-            "---\ntitle: coda\nassigned: [AI]\n---\n",
+            &g.join("queued.md"),
+            "---\ntitle: queued\nassigned: [AI]\n---\n",
         );
         write(
-            &g.join("lavoro.md"),
-            "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n",
+            &g.join("work.md"),
+            "---\ntitle: work\ntags: [AI]\nstatus: working\n---\n",
         );
         write(
-            &g.join("fallito.md"),
-            "---\ntitle: fallito\ntags: [AI]\nstatus: failed\n---\n",
+            &g.join("failed.md"),
+            "---\ntitle: failed\ntags: [AI]\nstatus: failed\n---\n",
         );
         write(
-            &g.join("testare.md"),
-            "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n",
+            &g.join("to-test.md"),
+            "---\ntitle: to test\ntags: [AI]\nstatus: review\n---\n",
         );
-        write(&g.join("NOTES/nota.md"), "---\ntitle: nota\n---\n");
+        write(&g.join("NOTES/note.md"), "---\ntitle: note\n---\n");
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l')]);
         let s = screen_sized(&app, 120, 60);
         let order = [
             line_of(&s, "MEDIUM"),
-            line_of(&s, "[ ] coda  @AI"),
+            line_of(&s, "[ ] queued  @AI"),
             line_of(&s, "LOW"),
-            line_of(&s, "[ ] basso"),
-            line_of(&s, "IN LAVORAZIONE"),
-            line_of(&s, "[ ] ⟳ lavoro  #AI"),
-            line_of(&s, "DA TESTARE"),
-            line_of(&s, "[ ] ✗ fallito  #AI"),
-            line_of(&s, "[ ] testare  #AI"),
-            line_of(&s, "NOTE"),
+            line_of(&s, "[ ] minor"),
+            line_of(&s, "IN PROGRESS"),
+            line_of(&s, "[ ] ⟳ work  #AI"),
+            line_of(&s, "TO TEST"),
+            line_of(&s, "[ ] ✗ failed  #AI"),
+            line_of(&s, "[ ] to test  #AI"),
+            line_of(&s, "NOTES"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(!s.contains("CODA AI"), "{s}");
+        assert!(!s.contains("AI QUEUE"), "{s}");
         assert!(
-            s.contains("x assegna ad AI") && !s.contains("avvia Claude"),
-            "aiuto:\n{s}"
+            s.contains("x assign to AI") && !s.contains("launch Claude"),
+            "help:\n{s}"
         );
     }
 }

@@ -1,258 +1,258 @@
-# TODOS — TUI per gestire i TODO di più progetti
+# TODOS — a TUI to manage the TODOs of several projects
 
-Data: 2026-12-10
-Stato: approvato in brainstorming, in attesa di revisione della spec
+Date: 2026-12-10
+Status: approved in brainstorming, waiting for spec review
 
-## Obiettivo
+## Goal
 
-Uno strumento locale per macOS, scritto in Rust, per gestire i TODO di più progetti.
-I dati sono file markdown in `~/.TODOS`, modificabili sia dall'app sia a mano
-(Finder, Sublime Text, shell). Il disco è l'unica fonte di verità.
+A local tool for macOS, written in Rust, to manage the TODOs of several projects.
+The data are markdown files in `~/.TODOS`, editable both from the app and by hand
+(Finder, Sublime Text, shell). The disk is the single source of truth.
 
-### Criteri di successo
+### Success criteria
 
-- All'avvio si vede l'elenco dei progetti con il numero di task.
-- Si seleziona un progetto, si legge un task nell'anteprima, lo si spunta come completato e lo si apre in Sublime Text.
-- Si creano ed eliminano progetti e task dall'app.
-- File e cartelle creati o modificati a mano compaiono nell'app senza riavviarla.
-- L'app non corrompe mai un file scritto a mano.
+- At startup you see the list of projects with their number of tasks.
+- You select a project, read a task in the preview, check it as completed and open it in Sublime Text.
+- You create and delete projects and tasks from the app.
+- Files and folders created or edited by hand show up in the app without restarting it.
+- The app never corrupts a hand-written file.
 
-### Fuori scope (v1)
+### Out of scope (v1)
 
-Filtri o ricerca per tag, ordinamento configurabile, sincronizzazione, priorità/scadenze,
-sottocartelle dentro un progetto, editor configurabile, impacchettamento `.app`.
+Filters or search by tag, configurable sorting, syncing, priorities/due dates,
+subfolders inside a project, configurable editor, `.app` packaging.
 
-## Modello dati su disco
+## On-disk data model
 
 ```
 ~/.TODOS/
   General/
-    torta-margherita.md
+    sponge-cake.md
   DNNR/
     ...
 ```
 
-- **Progetto** = ogni cartella non nascosta direttamente sotto `~/.TODOS`.
-- **Task** = ogni file `*.md` non nascosto direttamente dentro la cartella di un progetto.
-  Le sottocartelle (tranne `NOTES`) e gli altri file vengono ignorati.
-- **Nota** = ogni file `*.md` non nascosto direttamente dentro `<progetto>/NOTES/`. Ha lo stesso
-  formato di un task, ma non si completa: `completed`, `priority` e `depends_on` vengono ignorati.
-  Le note non contano nei conteggi `aperti/totali` dei progetti.
-- Al primo avvio vengono create `~/.TODOS` e `~/.TODOS/General`, se mancano.
+- **Project** = every non-hidden folder directly under `~/.TODOS`.
+- **Task** = every non-hidden `*.md` file directly inside a project folder.
+  Subfolders (except `NOTES`) and other files are ignored.
+- **Note** = every non-hidden `*.md` file directly inside `<project>/NOTES/`. It has the same
+  format as a task, but it can't be completed: `completed`, `priority` and `depends_on` are ignored.
+  Notes don't count in the projects' `open/total` counts.
+- On first start `~/.TODOS` and `~/.TODOS/General` are created, if missing.
 
-### Formato del task
+### Task format
 
 ```markdown
 ---
-title: Torta margherita
+title: Sponge cake
 created: 2026-12-10
 completed:
 tags: []
 ---
 
-Corpo libero in markdown.
+Free markdown body.
 ```
 
-| Campo | Tipo | Se manca / è vuoto |
+| Field | Type | If missing / empty |
 |---|---|---|
-| `title` | stringa | nome del file senza `.md` |
-| `created` | data `YYYY-MM-DD` | data di creazione del file (fallback: mtime) |
-| `completed` | data `YYYY-MM-DD` o vuoto | non completato; qualunque valore non vuoto = completato |
-| `tags` | lista di stringhe | lista vuota |
-| `priority` | `high` / `medium` / `low` (maiuscole indifferenti) | `medium`; anche se vuoto o sconosciuto |
-| `depends_on` (anche `depends on`) | lista di nomi di file dello stesso progetto (`.md` facoltativo), o stringa separata da virgole | nessun requisito; i nomi con `/`, che iniziano con `.` o di file inesistenti sono ignorati |
+| `title` | string | file name without `.md` |
+| `created` | date `YYYY-MM-DD` | file creation date (fallback: mtime) |
+| `completed` | date `YYYY-MM-DD` or empty | not completed; any non-empty value = completed |
+| `tags` | list of strings | empty list |
+| `priority` | `high` / `medium` / `low` (case-insensitive) | `medium`; also if empty or unknown |
+| `depends_on` (also `depends on`) | list of file names in the same project (`.md` optional), or a comma-separated string | no requirements; names with `/`, starting with `.` or of non-existent files are ignored |
 
-Altri campi YAML sono ammessi: ignorati in lettura, preservati in scrittura.
+Other YAML fields are allowed: ignored when reading, preserved when writing.
 
-Il frontmatter è presente se il file inizia con una riga `---` e ha una seconda riga `---`
-di chiusura. Altrimenti l'intero file è corpo.
+The frontmatter is present if the file starts with a `---` line and has a second closing `---`
+line. Otherwise the whole file is body.
 
-### Lettura tollerante
+### Tolerant reading
 
-- **Nessun frontmatter:** si applicano tutti i default della tabella.
-- **YAML non valido:** il task viene mostrato col nome del file e un marcatore `⚠`.
-  La spunta è disabilitata su quel task (la riga di stato spiega il motivo). L'apertura
-  in Sublime e l'eliminazione funzionano.
+- **No frontmatter:** all the defaults in the table apply.
+- **Invalid YAML:** the task is shown with the file name and a `⚠` marker.
+  Checking is disabled on that task (the status line explains why). Opening
+  in Sublime and deleting work.
 
-### Scrittura chirurgica
+### Surgical writing
 
-- **Priorità (tasto `p`):** sostituisce solo la riga `priority:` con `priority: high|medium|low`
-  (in minuscolo), oppure la aggiunge prima del `---` di chiusura. Valgono le stesse regole della spunta.
-  I task creati dall'app non hanno la riga `priority:`, perché il campo è implicito.
-- **Rinomina (tasto `r`):** sostituisce solo la riga `title:` (con gli apici se servono), oppure la
-  aggiunge. Valgono le stesse regole della spunta. Il nome del file non cambia, così i `depends_on`
-  che lo citano restano validi.
-- **Spunta come completato:** imposta `completed: <oggi>`. **Rimuovi la spunta:** imposta `completed:`.
-- Si modifica solo la riga `completed:` del frontmatter. Se manca, viene aggiunta prima
-  del `---` di chiusura. Se il frontmatter non esiste, viene aggiunto in testa al file
-  (`title` dal nome del file, `created` da default, `completed`, `tags: []`) e il corpo
-  esistente rimane invariato.
-- Ogni byte fuori dalla riga `completed:` resta identico.
-- Le scritture sono atomiche: file temporaneo nella stessa cartella, poi `rename`.
+- **Priority (`p` key):** replaces only the `priority:` line with `priority: high|medium|low`
+  (lowercase), or adds it before the closing `---`. The same rules as for checking apply.
+  Tasks created by the app have no `priority:` line, because the field is implicit.
+- **Rename (`r` key):** replaces only the `title:` line (quoted if needed), or
+  adds it. The same rules as for checking apply. The file name doesn't change, so the `depends_on`
+  entries that reference it stay valid.
+- **Check as completed:** sets `completed: <today>`. **Uncheck:** sets `completed:`.
+- Only the `completed:` line of the frontmatter is edited. If missing, it is added before
+  the closing `---`. If there is no frontmatter, one is added at the top of the file
+  (`title` from the file name, `created` from the default, `completed`, `tags: []`) and the
+  existing body stays unchanged.
+- Every byte outside the `completed:` line stays identical.
+- Writes are atomic: a temporary file in the same folder, then `rename`.
 
-### Creazione
+### Creation
 
-- **Task:** lo slug deriva dal titolo. Si passa in minuscolo, si traslitterano gli accenti
-  in ASCII (`è→e`) e ogni sequenza di caratteri non `[a-z0-9]` diventa `-`; poi si tolgono
-  i `-` iniziali e finali. Se lo slug è vuoto, il titolo viene rifiutato. Se il file esiste
-  già, si aggiunge `-2`, `-3`, … Il file contiene il frontmatter con `title` (titolo
-  originale), `created` (oggi), `completed` vuoto, `tags: []` e nessun corpo.
-- **Nota (tasto `A`):** stesso slug e stesse regole dei task, nella cartella `<progetto>/NOTES/`,
-  creata se manca. Il frontmatter ha `title`, `created` e `tags: []`, senza `completed:`.
-- **Progetto:** il nome della cartella è il testo inserito, dopo il trim. Vengono rifiutati
-  i nomi vuoti, quelli che contengono `/`, quelli che iniziano con `.` e quelli già esistenti.
+- **Task:** the slug derives from the title. It is lowercased, accents are transliterated
+  to ASCII (`è→e`) and every run of non-`[a-z0-9]` characters becomes `-`; then leading
+  and trailing `-` are removed. If the slug is empty, the title is rejected. If the file already
+  exists, `-2`, `-3`, … are appended. The file holds the frontmatter with `title` (original
+  title), `created` (today), empty `completed`, `tags: []` and no body.
+- **Note (`A` key):** same slug and same rules as tasks, in the `<project>/NOTES/` folder,
+  created if missing. The frontmatter has `title`, `created` and `tags: []`, without `completed:`.
+- **Project:** the folder name is the entered text, after trimming. Names that are empty,
+  contain `/`, start with `.` or already exist are rejected.
 
-### Eliminazione
+### Deletion
 
-Task e progetti vengono spostati nel Cestino di macOS (crate `trash`), mai cancellati
-definitivamente. Serve sempre una conferma `y/n`.
+Tasks and projects are moved to the macOS Trash (`trash` crate), never deleted
+permanently. A `y/n` confirmation is always required.
 
-## Interfaccia (TUI)
+## Interface (TUI)
 
-Il terminale funziona a schermo intero (ratatui + crossterm). C'è un'unica vista a tre pannelli.
-In fondo stanno una riga di stato per conferme ed errori, che si svuota al tasto successivo, e una
-riga di aiuto con i tasti del pannello attivo.
+The terminal runs full screen (ratatui + crossterm). There is a single three-panel view.
+At the bottom there is a status line for confirmations and errors, which clears on the next key, and a
+help line with the keys of the active panel.
 
 ```
-┌ Progetti ──────┐┌ General ──────────────────────────────┐
-│> General  2/3  ││  HIGH                                 │   40% dell'altezza
-│  DNNR     5/13 ││> [ ] Torta margherita  #casa          │   colonne 30% / 70%
+┌ Projects ──────┐┌ General ──────────────────────────────┐
+│> General  2/3  ││  HIGH                                 │   40% of the height
+│  DNNR     5/13 ││> [ ] Sponge cake  #home               │   columns 30% / 70%
 │  HACCP    0/9  ││  MEDIUM                               │
-│                ││  [ ] comprare le crocchette  #gatto   │
+│                ││  [ ] buy cat food  #cat               │
 └────────────────┘└───────────────────────────────────────┘
-┌ torta-margherita.md ────────────────────────────────────┐
+┌ sponge-cake.md ─────────────────────────────────────────┐
 │---                                                      │
-│title: Torta margherita                                  │   60% dell'altezza
+│title: Sponge cake                                       │   60% of the height
 │...                                                      │
 └─────────────────────────────────────────────────────────┘
- riga di stato
- hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  d elimina  c nascondi completati  q esci
+ status line
+ hjkl navigate  ␣ complete  p priority  r rename  ⏎ open  n new  N subtask  d delete  c hide completed  q quit
 ```
 
-### Focus e navigazione
+### Focus and navigation
 
-- Il focus è sempre su un pannello, che ha il bordo evidenziato. All'avvio è su Progetti.
-- `l`/`→` sposta il focus in avanti (Progetti → Task → Anteprima). `h`/`←` lo riporta indietro.
-  Anche `esc`/`backspace` tornano indietro di un pannello. L'Anteprima prende il focus solo
-  se c'è un task selezionato.
-- `j`/`k` e `↓`/`↑` muovono la selezione nella lista che ha il focus. Nell'Anteprima scorrono
-  il testo, che si ferma quando l'ultima riga del file arriva in cima al pannello.
-- Ogni pannello mostra sempre la selezione (`> `), ma è in negativo solo dove c'è il focus.
-- `c` mostra o nasconde i completati, da qualunque pannello. Vale solo per la sessione; all'avvio
-  i completati sono visibili.
-- `a` mostra o nasconde le note, da qualunque pannello, con le stesse regole di `c`. All'avvio le
-  note sono visibili.
-- `A` (shift-a) apre l'input inline `Nuova nota:`, da qualunque pannello, e crea una nota nel progetto
-  selezionato. La selezione va sulla nuova nota; se le note erano nascoste tornano visibili.
-- `q` esce.
+- The focus is always on one panel, which has a highlighted border. At startup it's on Projects.
+- `l`/`→` moves the focus forward (Projects → Tasks → Preview). `h`/`←` moves it back.
+  `esc`/`backspace` also go back one panel. The Preview takes the focus only
+  if a task is selected.
+- `j`/`k` and `↓`/`↑` move the selection in the focused list. In the Preview they scroll
+  the text, which stops when the last line of the file reaches the top of the panel.
+- Every panel always shows its selection (`> `), but it is reversed only where the focus is.
+- `c` shows or hides completed tasks, from any panel. It lasts for the session only; at startup
+  completed tasks are visible.
+- `a` shows or hides notes, from any panel, with the same rules as `c`. At startup
+  notes are visible.
+- `A` (shift-a) opens the inline input `New note:`, from any panel, and creates a note in the selected
+  project. The selection goes to the new note; if notes were hidden they become visible again.
+- `q` quits.
 
-### Pannello Progetti
+### Projects panel
 
-- Ogni riga mostra il nome e il conteggio `aperti/totali`.
-- L'ordine è alfabetico, senza distinzione di maiuscole, con `General` sempre primo.
-- Spostando la selezione, il pannello Task mostra subito i task del progetto evidenziato.
-- `⏎` equivale a `l`.
-- `n` apre l'input inline "Nuovo progetto:". `⏎` conferma, `esc` annulla.
-- `d` chiede `Spostare "<nome>" e N task nel Cestino? y/n`.
+- Each row shows the name and the `open/total` count.
+- The order is alphabetical, case-insensitive, with `General` always first.
+- Moving the selection, the Tasks panel immediately shows the tasks of the highlighted project.
+- `⏎` is the same as `l`.
+- `n` opens the inline input "New project:". `⏎` confirms, `esc` cancels.
+- `d` asks `Move "<name>" and N task(s) to the Trash? y/n`.
 
-### Pannello Task
+### Tasks panel
 
-Il titolo del pannello è il nome del progetto selezionato.
+The panel title is the name of the selected project.
 
-- I task aperti sono raggruppati per priorità sotto le intestazioni `HIGH`, `MEDIUM` e `LOW`.
-  I completati vanno tutti in fondo, sotto `COMPLETATI`, qualunque sia la loro priorità. Dentro ogni
-  gruppo l'ordine è per `created` crescente, poi per nome del file. I gruppi vuoti non compaiono e le
-  intestazioni non si possono selezionare.
-- Le note del progetto stanno sotto l'intestazione `NOTE`, tra i task aperti e `COMPLETATI` (in fondo
-  se i completati sono nascosti), in ordine alfabetico di titolo. Non hanno la casella `[ ]`, non si
-  annidano e non hanno sottotask. `spazio`, `p` e `N` su una nota non fanno nulla e la riga di stato
-  spiega perché; `r`, `⏎` e `d` funzionano come sui task.
-- I tag compaiono come `#tag` dopo il titolo, solo in visualizzazione.
-- **Requisiti (`depends_on`):** un task che richiede un altro task visibile non compare al livello
-  principale ma annidato sotto ognuno dei suoi requisiti (anche più volte), rientrato di due spazi
-  per livello; le catene si annidano su più livelli. Solo i task di primo livello decidono il gruppo:
-  quelli annidati seguono il genitore qualunque sia la loro priorità o il loro stato, anche quando il
-  requisito è completato e sta in `COMPLETATI`. I figli sono in ordine di `created` e poi di nome del
-  file. Un task già presente tra i propri antenati non si ripete (cicli); se un task è solo in un ciclo,
-  il primo nell'ordine normale diventa radice. L'albero si calcola sui task visibili: con `c`, un
-  requisito completato nascosto libera i suoi dipendenti, che tornano nel loro gruppo. Le righe
-  annidate si selezionano e accettano tutti i tasti; la spunta non è mai bloccata dai requisiti.
-  L'app scrive `depends_on` solo nei sottotask creati con `N`; per il resto si modifica a mano.
-  I conteggi dei progetti non cambiano.
-- Spostando la selezione, l'Anteprima mostra subito il file del task evidenziato.
-- `spazio` alterna lo stato completato (scrittura chirurgica). Il cursore resta sulla stessa riga.
-- `p` cambia la priorità a rotazione: MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task nel
-  nuovo gruppo. È disabilitato sui task con `⚠`.
-- `r` apre l'input inline `Rinomina:` già riempito con il titolo attuale. `⏎` salva e la selezione
-  resta sul task; un titolo vuoto viene rifiutato e l'input resta aperto. `esc` annulla. È
-  disabilitato sui task con `⚠`.
-- `⏎` esegue `open -a "Sublime Text" <path>`. La TUI resta attiva. Se il comando fallisce,
-  compare un errore nella riga di stato.
-- `n` apre l'input inline "Nuovo task:". `⏎` crea il file e si resta nella lista, con la
-  selezione sul nuovo task. `esc` annulla.
-- `N` (shift-n) apre l'input inline `Nuovo sottotask di "<titolo>":` e crea un sottotask del task
-  selezionato: un nuovo task come con `n`, con in più `depends_on: ['<file del genitore>']`
-  (sempre tra apici singoli). Compare annidato sotto il genitore, con la selezione su di lui
-  (sulla prima occorrenza, se il genitore compare più volte). Funziona anche sui task con `⚠`.
-- `d` chiede `Spostare "<titolo>" nel Cestino? y/n`.
+- Open tasks are grouped by priority under the `HIGH`, `MEDIUM` and `LOW` headers.
+  Completed tasks all go at the bottom, under `COMPLETED`, whatever their priority. Inside each
+  group the order is by ascending `created`, then by file name. Empty groups don't show up and
+  headers can't be selected.
+- The project's notes sit under the `NOTES` header, between open tasks and `COMPLETED` (at the bottom
+  if completed tasks are hidden), in alphabetical order of title. They have no `[ ]` checkbox, they
+  don't nest and have no subtasks. `space`, `p` and `N` on a note do nothing and the status line
+  explains why; `r`, `⏎` and `d` work as on tasks.
+- Tags appear as `#tag` after the title, for display only.
+- **Requirements (`depends_on`):** a task that requires another visible task doesn't appear at the
+  top level but nested under each of its requirements (possibly several times), indented by two spaces
+  per level; chains nest on several levels. Only top-level tasks decide the group:
+  nested ones follow the parent whatever their priority or state, even when the
+  requirement is completed and sits in `COMPLETED`. Children are ordered by `created` and then by file
+  name. A task already present among its own ancestors isn't repeated (cycles); if a task is only in a cycle,
+  the first one in the normal order becomes a root. The tree is computed on the visible tasks: with `c`, a
+  hidden completed requirement releases its dependents, which return to their group. Nested
+  rows can be selected and accept all keys; checking is never blocked by requirements.
+  The app writes `depends_on` only in subtasks created with `N`; otherwise it's edited by hand.
+  Project counts don't change.
+- Moving the selection, the Preview immediately shows the file of the highlighted task.
+- `space` toggles the completed state (surgical write). The cursor stays on the same row.
+- `p` cycles the priority: MEDIUM → HIGH → LOW → MEDIUM. The cursor follows the task into its
+  new group. It is disabled on tasks with `⚠`.
+- `r` opens the inline input `Rename:` pre-filled with the current title. `⏎` saves and the selection
+  stays on the task; an empty title is rejected and the input stays open. `esc` cancels. It is
+  disabled on tasks with `⚠`.
+- `⏎` runs `open -a "Sublime Text" <path>`. The TUI stays active. If the command fails,
+  an error appears in the status line.
+- `n` opens the inline input "New task:". `⏎` creates the file and you stay in the list, with the
+  selection on the new task. `esc` cancels.
+- `N` (shift-n) opens the inline input `New subtask of "<title>":` and creates a subtask of the selected
+  task: a new task as with `n`, plus `depends_on: ['<parent file>']`
+  (always in single quotes). It appears nested under the parent, with the selection on it
+  (on the first occurrence, if the parent appears several times). It also works on tasks with `⚠`.
+- `d` asks `Move "<title>" to the Trash? y/n`.
 
-### Pannello Anteprima
+### Preview panel
 
-- Il titolo è il nome del file (`NOTES/<file>` per le note). Il contenuto è il file grezzo, frontmatter incluso, con a capo
-  automatico. I byte non UTF-8 compaiono come `�`.
-- Lo scroll riparte da zero quando cambia il task selezionato.
-- `spazio`, `p`, `r`, `⏎`, `n`, `N` e `d` agiscono sul task mostrato, come nel pannello Task. Dopo la spunta
-  la selezione resta su quel task, invece che sulla stessa riga.
-- Se non c'è nessun task il pannello mostra "Nessun task selezionato". Se il task mostrato sparisce
-  e il progetto non ha più task, il focus torna al pannello Task.
+- The title is the file name (`NOTES/<file>` for notes). The content is the raw file, frontmatter included, with
+  word wrapping. Non-UTF-8 bytes appear as `�`.
+- Scrolling resets to zero when the selected task changes.
+- `space`, `p`, `r`, `⏎`, `n`, `N` and `d` act on the shown task, as in the Tasks panel. After checking,
+  the selection stays on that task, instead of on the same row.
+- If there is no task the panel shows "No task selected". If the shown task disappears
+  and the project has no more tasks, the focus returns to the Tasks panel.
 
-### Ricarica automatica
+### Auto-reload
 
-Un watcher (`notify` + debouncer, ~200 ms) osserva `~/.TODOS` in modo ricorsivo.
-A ogni evento si ricaricano dal disco progetti, task e anteprima. La selezione resta sullo
-stesso progetto e sullo stesso file (per path), anche se l'ordine cambia, e anche lo scroll
-dell'anteprima resta dov'era. Se l'elemento selezionato non esiste più, la selezione si sposta
-all'indice più vicino. Se il progetto aperto viene eliminato mentre il focus è su Task o
-Anteprima, il focus torna su Progetti.
+A watcher (`notify` + debouncer, ~200 ms) watches `~/.TODOS` recursively.
+On every event projects, tasks and preview are reloaded from disk. The selection stays on the
+same project and on the same file (by path), even if the order changes, and the preview's scroll
+also stays where it was. If the selected item no longer exists, the selection moves
+to the closest index. If the open project is deleted while the focus is on Tasks or
+Preview, the focus returns to Projects.
 
-## Architettura
+## Architecture
 
-Un unico crate binario `todos`.
+A single binary crate `todos`.
 
-| Modulo | Responsabilità | Dipende da |
+| Module | Responsibility | Depends on |
 |---|---|---|
-| `task` | Parsing di un file task (frontmatter + corpo) in `Task`; toggle chirurgico di `completed`; rendering del file per un nuovo task; slug. Funzioni pure su stringhe dove possibile. | `serde`, crate YAML |
-| `store` | Accesso al filesystem con radice parametrica: elenco progetti e conteggi, caricamento dei task di un progetto, creazione progetto/task, toggle (lettura → `task` → scrittura atomica), eliminazione nel Cestino. | `task`, `trash` |
-| `tree` | Funzione pura `nest`: dai task ordinati alle righe ad albero (`TaskRow` con livello), con i dipendenti sotto i loro requisiti (`depends_on`). | `store` |
-| `app` | Stato della UI senza I/O di terminale: pannello con il focus, selezione di progetto e task, contenuto e scroll dell'anteprima, modalità (normale / input / conferma), filtro dei completati, messaggio di stato. `handle_key(KeyEvent) -> Vec<Action>` più l'applicazione delle azioni tramite `store`. | `store` |
-| `ui` | Funzioni di rendering ratatui da `&App` a frame. | `app`, `ratatui` |
-| `main` | Setup e ripristino del terminale (anche nel panic hook), event loop su un canale che unisce tasti ed eventi del watcher, esecuzione di `open`. | tutto |
+| `task` | Parsing of a task file (frontmatter + body) into `Task`; surgical toggle of `completed`; rendering of the file for a new task; slug. Pure functions on strings where possible. | `serde`, YAML crate |
+| `store` | Filesystem access with a parametric root: project list and counts, loading the tasks of a project, project/task creation, toggle (read → `task` → atomic write), deletion to the Trash. | `task`, `trash` |
+| `tree` | Pure function `nest`: from the sorted tasks to the tree rows (`TaskRow` with a level), with dependents under their requirements (`depends_on`). | `store` |
+| `app` | UI state without terminal I/O: focused panel, project and task selection, preview content and scroll, mode (normal / input / confirm), completed filter, status message. `handle_key(KeyEvent) -> Vec<Action>` plus applying the actions through `store`. | `store` |
+| `ui` | ratatui rendering functions from `&App` to a frame. | `app`, `ratatui` |
+| `main` | Terminal setup and restore (also in the panic hook), event loop on a channel that merges keys and watcher events, running `open`. | everything |
 
-L'apertura in Sublime passa da una piccola astrazione (`Opener`), così che i test di
-`app` non avviino processi.
+Opening in Sublime goes through a small abstraction (`Opener`), so that the `app`
+tests don't start processes.
 
-### Gestione errori
+### Error handling
 
-- Non ci sono `unwrap`/`expect` sull'I/O. Gli errori di `store` (tipo `thiserror`) vengono
-  mostrati nella riga di stato e l'app continua.
-- Errori fatali solo all'avvio (impossibile creare `~/.TODOS`, terminale non disponibile):
-  messaggio su stderr e codice di uscita ≠ 0.
-- Il terminale viene sempre ripristinato all'uscita, anche in caso di panic.
+- There are no `unwrap`/`expect` on I/O. `store` errors (a `thiserror` type) are
+  shown in the status line and the app keeps going.
+- Fatal errors only at startup (can't create `~/.TODOS`, terminal not available):
+  message on stderr and exit code ≠ 0.
+- The terminal is always restored on exit, even on panic.
 
-## Test
+## Tests
 
-- **`task`:** parsing con, senza e con frontmatter rotto; default; toggle avanti e indietro
-  con verifica che il resto del file sia identico byte per byte; aggiunta di `completed:`
-  quando manca; aggiunta del frontmatter a un file che non ne ha; conservazione dei campi
-  extra; slug (accenti, simboli, vuoto).
-- **`store`:** su directory temporanea (`tempfile`): elenco e ordinamento dei progetti,
-  conteggi, file e cartelle ignorati, creazione con collisioni, nomi di progetto non validi,
-  ordinamento dei task.
-- **`app`:** sequenze di tasti → focus, selezione, modalità e azioni attese; mantenimento
-  della selezione dopo il reload.
-- **`ui`:** rendering dei tre pannelli con `ratatui::backend::TestBackend`.
+- **`task`:** parsing with, without and with a broken frontmatter; defaults; toggle back and forth
+  checking that the rest of the file is identical byte by byte; adding `completed:`
+  when missing; adding the frontmatter to a file that has none; preserving extra
+  fields; slug (accents, symbols, empty).
+- **`store`:** on a temporary directory (`tempfile`): project listing and sorting,
+  counts, ignored files and folders, creation with collisions, invalid project names,
+  task sorting.
+- **`app`:** key sequences → expected focus, selection, mode and actions; keeping
+  the selection after a reload.
+- **`ui`:** rendering of the three panels with `ratatui::backend::TestBackend`.
 
-## Prerequisiti
+## Prerequisites
 
-Rust non è installato sulla macchina: installarlo con `rustup` (Homebrew è disponibile).
-Il binario finale si installa con `cargo install --path .` e si lancia con `todos`.
+Rust is not installed on the machine: install it with `rustup` (Homebrew is available).
+The final binary is installed with `cargo install --path .` and launched with `todos`.

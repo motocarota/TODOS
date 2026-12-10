@@ -44,28 +44,28 @@ TODOS_DIR=~/work-todos todos
 ### Layout
 
 ```
-┌ Progetti ──────┐┌ General ──────────────────────────────┐
+┌ Projects ──────┐┌ General ──────────────────────────────┐
 │> General  2/3  ││  HIGH                                 │
-│  DNNR     5/13 ││> [ ] Torta margherita  #casa          │
+│  DNNR     5/13 ││> [ ] Sponge cake  #home               │
 │                ││  MEDIUM                               │
-│                ││  [ ] Comprare gatto  #gatto           │
-│                ││    [ ] Sfamare gatto                  │
+│                ││  [ ] Buy a cat  #cat                  │
+│                ││    [ ] Feed the cat                   │
 └────────────────┘└───────────────────────────────────────┘
-┌ torta-margherita.md ────────────────────────────────────┐
+┌ sponge-cake.md ─────────────────────────────────────────┐
 │---                                                      │
-│title: Torta margherita                                  │
+│title: Sponge cake                                       │
 │...                                                      │
 └─────────────────────────────────────────────────────────┘
  status line
  key help for the focused panel
 ```
 
-- **Progetti** (projects): each project with its `open/total` task count. `General` is always first.
+- **Projects**: each project with its `open/total` task count. `General` is always first.
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
-  the AI groups (`IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then the
-  project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
-  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#gatto`),
-  then whoever it is assigned to as `@name` (e.g. `@pippo`, `@AI`).
+  the AI groups (`IN PROGRESS`, `TO TEST`, see [AI agents](#ai-agents)), then the
+  project's notes under `NOTES` (no checkbox), then completed tasks at the bottom under
+  `COMPLETED`. Each task and note shows its tags after the title as `#tag` (e.g. `#cat`),
+  then whoever it is assigned to as `@name` (e.g. `@alice`, `@AI`).
 - **Preview**: the raw content of the selected task or note file.
 
 ### Keys
@@ -96,12 +96,12 @@ file directly inside a project folder.
 
 ```markdown
 ---
-title: accarezzare gatto
+title: pet the cat
 created: 2026-12-10
 completed:
-tags: [gatto]
+tags: [cat]
 priority: high
-depends_on: [comprare-gatto.md]
+depends_on: [buy-cat.md]
 ---
 
 Free markdown body.
@@ -131,9 +131,9 @@ A task listed in another task's `depends_on` is its requirement. In the task lis
 that depend on a requirement are shown indented under it:
 
 ```
-[ ] Comprare gatto
-    [ ] coccolare gatto
-    [ ] Sfamare gatto
+[ ] Buy a cat
+    [ ] Cuddle the cat
+    [ ] Feed the cat
 ```
 
 - A task with two requirements appears under both.
@@ -149,16 +149,16 @@ Notes are markdown files that don't need to be completed. They live in the `NOTE
 of a project:
 
 ```
-~/.TODOS/Gatto/
-  comprare-gatto.md
-  sfamare-gatto.md
+~/.TODOS/Cat/
+  buy-cat.md
+  feed-cat.md
   NOTES/
-    razze-di-gatti.md
+    cat-breeds.md
 ```
 
 ```markdown
 ---
-title: Razze di gatti
+title: Cat breeds
 created: 2026-12-10
 tags: []
 ---
@@ -175,17 +175,57 @@ Free markdown body.
 
 ## AI agents
 
-The app only assigns tasks; it doesn't start any agent. An agent (for example Claude Code
+The TUI only assigns tasks; it doesn't start any agent. An agent (for example Claude Code
 running in the project's repository) works on the tasks assigned to it and records its
 progress in the task file:
 
 1. Press `x` on a task to assign it to `AI` (`assigned: [AI]`, shown as `@AI`). The task stays
    in its priority group. An `AI` tag in `tags:` doesn't count as an assignment.
 2. The agent writes `status: working` while it works on the task: the task moves to
-   `IN LAVORAZIONE` (`⟳`).
-3. When it is done, the agent writes `status: review` (and usually adds a report to the task
-   body): the task moves to `DA TESTARE`. `status: failed` also shows there, marked `✗`.
+   `IN PROGRESS` (`⟳`).
+3. When it is done, the agent writes `status: review` and appends a report to the task body:
+   the task moves to `TO TEST`. `status: failed` also shows there, marked `✗`.
 4. You review the work and complete the task with `space`.
 
 `status` works for human tasks too: set `status: review` by hand to put a task under
-`DA TESTARE`.
+`TO TEST`.
+
+### Commands for agents
+
+With arguments, `todos` runs a command instead of the TUI (same `TODOS_DIR`):
+
+| Command | Effect |
+|---|---|
+| `todos ai projects` | Print project names, one per line |
+| `todos ai list <project>` | Print the project's AI queue as YAML (project name is case-insensitive) |
+| `todos ai status <file> <working\|review\|failed\|none>` | Rewrite only the `status:` line (`none` empties it) |
+| `todos ai report <file>` | Append stdin to the task body under `## AI Report (YYYY-MM-DD)` |
+
+The AI queue holds the open tasks assigned to `AI` whose status isn't `review` (so `working`
+from an interrupted run and `failed` are retried). Requirements come before the tasks that
+depend on them; otherwise the order is the TUI's. `blocked_by` lists the open requirements
+the agent can't do in this run (not in the queue, or blocked themselves); a requirement in
+`review` counts as done. Tasks with invalid YAML are skipped with a warning on stderr.
+
+`status` and `report` only accept task files inside `TODOS_DIR` (not notes).
+
+### Claude Code skill
+
+[`skills/todos/SKILL.md`](skills/todos/SKILL.md) teaches Claude Code to work through a
+project's AI queue. Install it once for all repositories:
+
+```sh
+ln -s "$PWD/skills/todos" ~/.claude/skills/todos
+```
+
+Then start Claude Code in the project's repository and type `/todos <project>` (or "work on
+project <project>"; without a name it uses the current directory's name). Claude:
+
+1. shows the queue and waits for your confirmation;
+2. for each task, sets `working`, implements it, runs the project's build and tests;
+3. on success makes one commit per task on the current branch (no push or merge), appends a
+   report (implementation, decisions, missing parts, verification, commit) and sets `review`;
+4. on failure stashes its changes as `todos: <task file>`, appends a report with the reason
+   and sets `failed`.
+
+It never sets `completed:`: approving the work stays with you.

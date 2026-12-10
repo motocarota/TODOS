@@ -4,7 +4,7 @@
 
 **Goal:** From the TUI, `x` queues a task for Claude (tag `AI`) and `X` starts a background
 `todos agent-run` that has Claude Code implement the task in a git worktree, append a report to
-the task and move it to `DA TESTARE`.
+the task and move it to `TO TEST`.
 
 **Architecture:** A new `status:` field (`working`/`review`/`failed`) plus the `AI` tag drive
 new list groups. `todos agent-run <task>` is a separate process: it claims the task, creates the
@@ -19,7 +19,7 @@ trait, and the existing file watcher shows progress.
 
 ## Global Constraints
 
-- UI strings and code comments in Italian; README in English.
+- UI strings, code comments and README in English.
 - No new crate dependencies.
 - Frontmatter edits rewrite exactly one line, through `task::set_field`. A result that doesn't
   re-read as intended is `EditError::UnsafeEdit`, never a corrupted file.
@@ -34,8 +34,8 @@ trait, and the existing file watcher shows progress.
 
 - Tags containing commas, quotes, `#`, `null`, or written as a block list: `x` must round-trip
   exactly or refuse with an error, never corrupt the file (Task 1 tests).
-- Task file names that aren't slugs (`Sfamare il Gatto.md`) must still give a valid branch
-  (`ai/sfamare-il-gatto`) and worktree path (Task 4 test).
+- Task file names that aren't slugs (`Feed The Cat.md`) must still give a valid branch
+  (`ai/feed-the-cat`) and worktree path (Task 4 test).
 - Re-running a task whose branch exists but whose worktree was deleted must reattach the branch
   instead of failing (Task 4 test).
 
@@ -62,64 +62,64 @@ from the entry (it is derived from the file name), so it stays only in the file,
 ```rust
     #[test]
     fn parses_status_and_ai_branch() {
-        let m = valid("---\nstatus: Working\nai_branch: ai/torta\n---\n");
+        let m = valid("---\nstatus: Working\nai_branch: ai/cake\n---\n");
         assert_eq!(m.status, Some(Status::Working));
-        assert_eq!(m.ai_branch.as_deref(), Some("ai/torta"));
+        assert_eq!(m.ai_branch.as_deref(), Some("ai/cake"));
         assert_eq!(valid("---\nstatus: review\n---\n").status, Some(Status::Review));
         assert_eq!(valid("---\nstatus: FAILED\n---\n").status, Some(Status::Failed));
-        assert_eq!(valid("---\nstatus: boh\n---\n").status, None);
+        assert_eq!(valid("---\nstatus: dunno\n---\n").status, None);
         assert_eq!(valid("---\nstatus:\n---\n").status, None);
         assert_eq!(valid("---\ntitle: x\n---\n").ai_branch, None);
     }
 
     #[test]
     fn set_status_touches_only_its_line() {
-        let original = "---\ntitle: Torta\ncompleted:\ntags: [AI]\n---\n\ncorpo\n";
+        let original = "---\ntitle: Cake\ncompleted:\ntags: [AI]\n---\n\nbody\n";
         let working = set_status(original, Some(Status::Working), "f", d(2026, 1, 1)).unwrap();
         assert_eq!(
             working,
-            "---\ntitle: Torta\ncompleted:\ntags: [AI]\nstatus: working\n---\n\ncorpo\n"
+            "---\ntitle: Cake\ncompleted:\ntags: [AI]\nstatus: working\n---\n\nbody\n"
         );
         let review = set_status(&working, Some(Status::Review), "f", d(2026, 1, 1)).unwrap();
         assert_eq!(review, working.replace("status: working", "status: review"));
         let cleared = set_status(&review, None, "f", d(2026, 1, 1)).unwrap();
         assert_eq!(cleared, working.replace("status: working", "status:"));
         assert_eq!(
-            set_status("---\ntitle: [rotto\n---\n", None, "f", d(2026, 1, 1)),
+            set_status("---\ntitle: [broken\n---\n", None, "f", d(2026, 1, 1)),
             Err(EditError::InvalidFrontmatter)
         );
     }
 
     #[test]
     fn set_ai_branch_adds_its_line() {
-        let out = set_ai_branch("---\ntitle: T\n---\ncorpo\n", "ai/torta", "f", d(2026, 1, 1));
-        assert_eq!(out.unwrap(), "---\ntitle: T\nai_branch: ai/torta\n---\ncorpo\n");
+        let out = set_ai_branch("---\ntitle: T\n---\nbody\n", "ai/cake", "f", d(2026, 1, 1));
+        assert_eq!(out.unwrap(), "---\ntitle: T\nai_branch: ai/cake\n---\nbody\n");
     }
 
     #[test]
     fn set_tags_rewrites_flow_list_and_quotes_odd_tags() {
-        let original = "---\ntitle: T\ntags: [gatto]\n---\ncorpo\n";
-        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        let original = "---\ntitle: T\ntags: [cat]\n---\nbody\n";
+        let tags = vec!["cat".to_string(), "AI".to_string()];
         assert_eq!(
             set_tags(original, &tags, "f", d(2026, 1, 1)).unwrap(),
-            "---\ntitle: T\ntags: [gatto, AI]\n---\ncorpo\n"
+            "---\ntitle: T\ntags: [cat, AI]\n---\nbody\n"
         );
         assert_eq!(
             set_tags(original, &[], "f", d(2026, 1, 1)).unwrap(),
-            "---\ntitle: T\ntags: []\n---\ncorpo\n"
+            "---\ntitle: T\ntags: []\n---\nbody\n"
         );
-        let odd: Vec<String> = ["a, b", "l'apice", "#x", "null", "2026", "città", "-x"]
+        let odd: Vec<String> = ["a, b", "it's", "#x", "null", "2026", "café", "-x"]
             .map(String::from)
             .to_vec();
         let out = set_tags(original, &odd, "f", d(2026, 1, 1)).unwrap();
         assert_eq!(valid(&out).tags, odd, "{out}");
-        assert!(out.ends_with("---\ncorpo\n"));
+        assert!(out.ends_with("---\nbody\n"));
     }
 
     #[test]
     fn set_tags_refuses_block_style_list() {
-        let original = "---\ntitle: T\ntags:\n  - gatto\n---\n";
-        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        let original = "---\ntitle: T\ntags:\n  - cat\n---\n";
+        let tags = vec!["cat".to_string(), "AI".to_string()];
         assert_eq!(
             set_tags(original, &tags, "f", d(2026, 1, 1)),
             Err(EditError::UnsafeEdit)
@@ -132,15 +132,15 @@ from the entry (it is derived from the file name), so it stays only in the file,
 Next to `Priority`:
 
 ```rust
-/// Stato di lavorazione da parte di un agente AI. Campo opzionale `status:`;
-/// assente, vuoto o sconosciuto = nessuno stato.
+/// Work status of an AI agent. Optional `status:` field;
+/// missing, empty or unknown = no status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// Un agente ci sta lavorando.
+    /// An agent is working on it.
     Working,
-    /// L'agente ha finito: da testare e approvare.
+    /// The agent is done: to be tested and approved.
     Review,
-    /// L'agente si è fermato con un errore.
+    /// The agent stopped with an error.
     Failed,
 }
 
@@ -178,7 +178,7 @@ In `Meta` add (with doc comments) `pub status: Option<Status>,` and
 After `set_title`:
 
 ```rust
-/// Imposta (`Some`) o svuota (`None`) `status:` modificando solo quella riga.
+/// Sets (`Some`) or clears (`None`) `status:` by editing only that line.
 pub fn set_status(
     content: &str,
     status: Option<Status>,
@@ -194,7 +194,7 @@ pub fn set_status(
     })
 }
 
-/// Imposta `ai_branch:` (il branch git su cui lavora l'agente) modificando solo quella riga.
+/// Sets `ai_branch:` (the git branch the agent works on) by editing only that line.
 pub fn set_ai_branch(
     content: &str,
     branch: &str,
@@ -207,8 +207,8 @@ pub fn set_ai_branch(
     })
 }
 
-/// Riscrive `tags:` come lista su una riga. Una lista in stile blocco (più righe) non si può
-/// riscrivere toccando una riga sola: il controllo di rilettura la rifiuta con `UnsafeEdit`.
+/// Rewrites `tags:` as a single-line list. A block-style list (several lines) can't be
+/// rewritten by touching a single line: the re-read check rejects it with `UnsafeEdit`.
 pub fn set_tags(
     content: &str,
     tags: &[String],
@@ -222,8 +222,8 @@ pub fn set_tags(
     })
 }
 
-/// Elemento di una lista YAML su una riga: così com'è se fatto solo di lettere, cifre, `_` e `-`
-/// (e non inizia con `-` né è `null`), altrimenti tra apici singoli.
+/// Item of a single-line YAML list: as is if made only of letters, digits, `_` and `-`
+/// (and it doesn't start with `-` and isn't `null`), otherwise in single quotes.
 fn flow_item(s: &str) -> String {
     let plain = !s.is_empty()
         && !s.starts_with('-')
@@ -271,24 +271,24 @@ git commit -m "feat(task): status, ai_branch and tags frontmatter edits"
         let dir = fixture_root();
         let root = dir.path();
         let g = root.join("General");
-        write(&g.join("basso.md"), "---\ntitle: basso\npriority: low\n---\n");
-        write(&g.join("coda.md"), "---\ntitle: coda\ntags: [ai]\npriority: high\n---\n");
-        write(&g.join("lavoro.md"), "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n");
-        write(&g.join("testare.md"), "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n");
+        write(&g.join("low.md"), "---\ntitle: low\npriority: low\n---\n");
+        write(&g.join("queued.md"), "---\ntitle: queued\ntags: [ai]\npriority: high\n---\n");
+        write(&g.join("work.md"), "---\ntitle: work\ntags: [AI]\nstatus: working\n---\n");
+        write(&g.join("to-test.md"), "---\ntitle: to test\ntags: [AI]\nstatus: review\n---\n");
         write(
-            &g.join("fallito.md"),
-            "---\ntitle: fallito\ncreated: 2026-01-01\ntags: [AI]\nstatus: failed\n---\n",
+            &g.join("failed.md"),
+            "---\ntitle: failed\ncreated: 2026-01-01\ntags: [AI]\nstatus: failed\n---\n",
         );
         write(
-            &g.join("approvato.md"),
-            "---\ntitle: approvato\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
+            &g.join("approved.md"),
+            "---\ntitle: approved\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
         );
         let tasks = test_store(root).tasks(&g).unwrap();
         assert_eq!(
             titles(&tasks),
             vec![
-                "comprare le crocchette", "rotto", "basso", "coda", "lavoro", "fallito",
-                "testare", "approvato", "comprare un gatto",
+                "buy cat food", "broken", "low", "queued", "work", "failed",
+                "to test", "approved", "buy a cat",
             ]
         );
         let groups: Vec<Group> = tasks.iter().map(TaskEntry::group).collect();
@@ -309,13 +309,13 @@ git commit -m "feat(task): status, ai_branch and tags frontmatter edits"
         let a = dir.path().join("General/a.md");
         let store = test_store(dir.path());
         store.toggle_tag(&a, AI_TAG).unwrap();
-        assert!(fs::read_to_string(&a).unwrap().contains("tags: [gatto, AI]\n"));
-        fs::write(&a, "---\ntitle: x\ntags: [ai, gatto]\n---\n").unwrap();
+        assert!(fs::read_to_string(&a).unwrap().contains("tags: [cat, AI]\n"));
+        fs::write(&a, "---\ntitle: x\ntags: [ai, cat]\n---\n").unwrap();
         store.toggle_tag(&a, AI_TAG).unwrap();
-        assert_eq!(fs::read_to_string(&a).unwrap(), "---\ntitle: x\ntags: [gatto]\n---\n");
-        let rotto = dir.path().join("General/rotto.md");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "---\ntitle: x\ntags: [cat]\n---\n");
+        let broken = dir.path().join("General/broken.md");
         assert!(matches!(
-            store.toggle_tag(&rotto, AI_TAG),
+            store.toggle_tag(&broken, AI_TAG),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
     }
@@ -340,11 +340,11 @@ Import `Status`: `use crate::task::{self, Parsed, Priority, Status};`. Add the c
 `NOTES_DIR`:
 
 ```rust
-/// Tag che mette un task nella coda di lavoro degli agenti AI (maiuscole indifferenti).
+/// Tag that puts a task in the AI agents' work queue (case-insensitive).
 pub const AI_TAG: &str = "AI";
 ```
 
-In `TaskEntry` add `/// Stato di lavorazione AI (`status:`); `None` per note e task illeggibili.`
+In `TaskEntry` add `/// AI work status (`status:`); `None` for notes and unreadable tasks.`
 `pub status: Option<Status>,`. Set `status: m.status,` in `load_task`'s `Valid` arm,
 `status: None,` in its `Invalid` arm, `status: None,` in `load_note`, and `status: None,` in
 `src/tree.rs` test helper `t()`.
@@ -352,18 +352,18 @@ In `TaskEntry` add `/// Stato di lavorazione AI (`status:`); `None` per note e t
 After `TaskEntry`:
 
 ```rust
-/// Gruppo di un task nel pannello, nell'ordine di visualizzazione.
-/// Le note hanno un gruppo a parte, gestito dall'interfaccia.
+/// Group of a task in the panel, in display order.
+/// Notes have a separate group, handled by the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     High,
     Medium,
     Low,
-    /// Tag AI, nessuno stato: in attesa di un agente.
+    /// AI tag, no status: waiting for an agent.
     AiQueue,
     /// `status: working`.
     AiWorking,
-    /// `status: review` o `failed`: tocca all'umano.
+    /// `status: review` or `failed`: the human's turn.
     Review,
     Completed,
 }
@@ -374,21 +374,21 @@ impl Group {
             Self::High => "HIGH",
             Self::Medium => "MEDIUM",
             Self::Low => "LOW",
-            Self::AiQueue => "CODA AI",
-            Self::AiWorking => "IN LAVORAZIONE",
-            Self::Review => "DA TESTARE",
-            Self::Completed => "COMPLETATI",
+            Self::AiQueue => "AI QUEUE",
+            Self::AiWorking => "IN PROGRESS",
+            Self::Review => "TO TEST",
+            Self::Completed => "COMPLETED",
         }
     }
 }
 
 impl TaskEntry {
-    /// Ha il tag `AI` (maiuscole indifferenti).
+    /// Has the `AI` tag (case-insensitive).
     pub fn is_ai(&self) -> bool {
         self.tags.iter().any(|t| t.eq_ignore_ascii_case(AI_TAG))
     }
 
-    /// `completed` vince su `status`, che vince sul tag AI, che vince sulla priorità.
+    /// `completed` wins over `status`, which wins over the AI tag, which wins over priority.
     pub fn group(&self) -> Group {
         if self.completed {
             return Group::Completed;
@@ -407,13 +407,13 @@ impl TaskEntry {
 }
 ```
 
-Replace the sort in `tasks()` (and update its doc comment to "per gruppo (vedi `Group`), poi per
-priorità, `created` e path; tra i completati la priorità non conta"):
+Replace the sort in `tasks()` (and update its doc comment to "by group (see `Group`), then by
+priority, `created` and path; among completed tasks priority doesn't matter"):
 
 ```rust
         out.sort_by_key(|t| {
             let group = t.group();
-            // Tra i completati la priorità non conta.
+            // Among completed tasks priority doesn't matter.
             let rank = if group == Group::Completed {
                 Priority::Medium
             } else {
@@ -426,7 +426,7 @@ priorità, `created` e path; tra i completati la priorità non conta"):
 In `impl Store`, after `set_title`:
 
 ```rust
-    /// Aggiunge `tag` se manca, altrimenti lo toglie (con qualunque maiuscola), riscrivendo `tags:`.
+    /// Adds `tag` if missing, otherwise removes it (in any letter case), rewriting `tags:`.
     pub fn toggle_tag(&self, path: &Path, tag: &str) -> Result<(), StoreError> {
         self.edit(path, |content, title, created| {
             let Parsed::Valid(meta) = task::parse_meta(content) else {
@@ -445,21 +445,21 @@ In `impl Store`, after `set_title`:
         })
     }
 
-    /// Imposta o svuota `status:`, con scrittura atomica.
+    /// Sets or clears `status:`, with an atomic write.
     pub fn set_status(&self, path: &Path, status: Option<Status>) -> Result<(), StoreError> {
         self.edit(path, |content, title, created| {
             task::set_status(content, status, title, created)
         })
     }
 
-    /// Imposta `ai_branch:`, con scrittura atomica.
+    /// Sets `ai_branch:`, with an atomic write.
     pub fn set_ai_branch(&self, path: &Path, branch: &str) -> Result<(), StoreError> {
         self.edit(path, |content, title, created| {
             task::set_ai_branch(content, branch, title, created)
         })
     }
 
-    /// Legge il file, applica `f(contenuto, titolo di fallback, data di fallback)` e riscrive.
+    /// Reads the file, applies `f(content, fallback title, fallback date)` and writes it back.
     fn edit(
         &self,
         path: &Path,
@@ -538,8 +538,8 @@ mod tests {
         for (text, needle) in [
             ("", "repo"),
             ("base: main\n", "repo"),
-            ("repo: [non chiuso\n", "YAML"),
-            ("repo: /r\nmax_budget_usd: tanti\n", "max_budget_usd"),
+            ("repo: [unclosed\n", "YAML"),
+            ("repo: /r\nmax_budget_usd: lots\n", "max_budget_usd"),
             ("repo: /r\nmax_budget_usd: 0\n", "max_budget_usd"),
             ("repo: /r\nallowed_tools: Bash\n", "allowed_tools"),
         ] {
@@ -564,8 +564,8 @@ In `src/store.rs` tests:
         assert_eq!(store.project_config(&general).unwrap().repo, repo);
         fs::remove_dir(repo.join(".git")).unwrap();
         let err = store.project_config(&general).unwrap_err().to_string();
-        assert!(err.contains("non è un repository git"), "{err}");
-        assert_eq!(store.projects().unwrap().len(), 2, ".repo e .project.yml sono nascosti");
+        assert!(err.contains("is not a git repository"), "{err}");
+        assert_eq!(store.projects().unwrap().len(), 2, ".repo and .project.yml are hidden");
     }
 ```
 
@@ -574,13 +574,13 @@ In `src/store.rs` tests:
 `src/config.rs` (above the tests):
 
 ```rust
-//! Configurazione di un progetto per gli agenti AI: il file nascosto `<progetto>/.project.yml`.
+//! Configuration of a project for AI agents: the hidden file `<project>/.project.yml`.
 //!
 //! ```yaml
-//! repo: ~/projects/TODOS          # obbligatorio
-//! base: main                      # opzionale: da dove parte il branch del task (default HEAD)
-//! max_budget_usd: 5               # opzionale
-//! allowed_tools: ["Bash(cargo:*)"] # opzionale: strumenti in più per Claude
+//! repo: ~/projects/TODOS          # required
+//! base: main                      # optional: where the task branch starts from (default HEAD)
+//! max_budget_usd: 5               # optional
+//! allowed_tools: ["Bash(cargo:*)"] # optional: extra tools for Claude
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -592,30 +592,30 @@ pub const DEFAULT_BUDGET_USD: f64 = 5.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectConfig {
-    /// Repository git su cui lavora l'agente.
+    /// Git repository the agent works on.
     pub repo: PathBuf,
-    /// Branch o commit da cui parte il branch del task; `None` = HEAD del repo.
+    /// Branch or commit the task branch starts from; `None` = HEAD of the repo.
     pub base: Option<String>,
     pub max_budget_usd: f64,
-    /// Strumenti in più concessi a Claude, nel formato di `--allowedTools` (es. `Bash(cargo:*)`).
+    /// Extra tools granted to Claude, in the `--allowedTools` format (e.g. `Bash(cargo:*)`).
     pub allowed_tools: Vec<String>,
 }
 
-/// Legge il contenuto di `.project.yml`. `home` serve a espandere `~/` in `repo`.
+/// Reads the content of `.project.yml`. `home` is used to expand `~/` in `repo`.
 pub fn parse(text: &str, home: Option<&Path>) -> Result<ProjectConfig, String> {
     let map = match serde_yaml_ng::from_str::<Value>(text) {
         Ok(Value::Mapping(m)) => m,
-        Ok(_) => return Err(format!("{CONFIG_FILE}: manca `repo:`")),
-        Err(e) => return Err(format!("{CONFIG_FILE}: YAML non valido: {e}")),
+        Ok(_) => return Err(format!("{CONFIG_FILE}: missing `repo:`")),
+        Err(e) => return Err(format!("{CONFIG_FILE}: invalid YAML: {e}")),
     };
-    let repo = str_field(&map, "repo").ok_or_else(|| format!("{CONFIG_FILE}: manca `repo:`"))?;
+    let repo = str_field(&map, "repo").ok_or_else(|| format!("{CONFIG_FILE}: missing `repo:`"))?;
     let max_budget_usd = match map.get("max_budget_usd") {
         None | Some(Value::Null) => DEFAULT_BUDGET_USD,
         Some(v) => v.as_f64().filter(|b| *b > 0.0).ok_or_else(|| {
-            format!("{CONFIG_FILE}: `max_budget_usd` deve essere un numero positivo")
+            format!("{CONFIG_FILE}: `max_budget_usd` must be a positive number")
         })?,
     };
-    let tools_err = || format!("{CONFIG_FILE}: `allowed_tools` deve essere una lista di stringhe");
+    let tools_err = || format!("{CONFIG_FILE}: `allowed_tools` must be a list of strings");
     let allowed_tools = match map.get("allowed_tools") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Sequence(items)) => items
@@ -659,15 +659,15 @@ fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
 and to `impl Store`:
 
 ```rust
-    /// Configurazione AI del progetto (`.project.yml`). Errore leggibile se manca, non è valida
-    /// o se `repo` non è un repository git.
+    /// AI configuration of the project (`.project.yml`). Readable error if it's missing, invalid
+    /// or if `repo` is not a git repository.
     pub fn project_config(&self, project: &Path) -> Result<ProjectConfig, StoreError> {
         let path = project.join(config::CONFIG_FILE);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(StoreError::Config(format!(
-                    "Manca {} nel progetto: crealo con `repo: <percorso del repository>`",
+                    "{} missing in the project: create it with `repo: <repository path>`",
                     config::CONFIG_FILE
                 )))
             }
@@ -677,7 +677,7 @@ and to `impl Store`:
         let cfg = config::parse(&text, home.as_deref()).map_err(StoreError::Config)?;
         if !cfg.repo.join(".git").exists() {
             return Err(StoreError::Config(format!(
-                "{}: {} non è un repository git",
+                "{}: {} is not a git repository",
                 config::CONFIG_FILE,
                 cfg.repo.display()
             )));
@@ -689,8 +689,8 @@ and to `impl Store`:
 `src/lib.rs`: add `pub mod config;`. `src/testutil.rs`:
 
 ```rust
-/// Rende `project` un progetto configurato per gli agenti, con un repo git finto in
-/// `<root>/.repo` (nascosto, quindi non è un progetto). Restituisce il path del repo.
+/// Makes `project` a project configured for agents, with a fake git repo in
+/// `<root>/.repo` (hidden, so it's not a project). Returns the repo path.
 pub fn configure_project(project: &Path) -> PathBuf {
     let repo = project.parent().unwrap().join(".repo");
     fs::create_dir_all(repo.join(".git")).unwrap();
@@ -744,8 +744,8 @@ mod tests {
 
     type Call = (String, Vec<String>, PathBuf);
 
-    /// Registra i comandi e il contenuto del task in quel momento; risponde con `results`
-    /// (poi `Ok(true)`).
+    /// Records the commands and the task content at that moment; answers with `results`
+    /// (then `Ok(true)`).
     struct FakeRunner {
         task: PathBuf,
         results: RefCell<VecDeque<Result<bool, String>>>,
@@ -776,51 +776,51 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// root/Gatto/<file> con tag AI, progetto configurato; cache accanto a root.
+    /// root/Cat/<file> with the AI tag, configured project; cache next to root.
     fn setup(file: &str) -> (tempfile::TempDir, Paths, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("todos");
-        let project = root.join("Gatto");
+        let project = root.join("Cat");
         let repo = configure_project(&project);
         let task = project.join(file);
-        write(&task, "---\ntitle: Sfamare gatto\ntags: [AI]\n---\nCrocchette alle 8.\n");
+        write(&task, "---\ntitle: Feed cat\ntags: [AI]\n---\nCat food at 8.\n");
         let paths = Paths { root, cache: dir.path().join("cache") };
         (dir, paths, task, repo)
     }
 
     fn worktree(paths: &Paths) -> PathBuf {
-        paths.cache.join("worktrees/gatto/sfamare-gatto")
+        paths.cache.join("worktrees/cat/feed-cat")
     }
 
     #[test]
     fn successful_run_claims_task_then_moves_it_to_review() {
-        let (_dir, paths, task, repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, repo) = setup("feed-cat.md");
         let runner = FakeRunner::new(&task, vec![]);
         let store = test_store(&paths.root);
         assert_eq!(run(&store, &paths, &task, &runner, today()), Ok(Status::Review));
 
         let content = fs::read_to_string(&task).unwrap();
-        assert!(content.contains("status: review\nai_branch: ai/sfamare-gatto\n"), "{content}");
-        assert!(content.ends_with("Crocchette alle 8.\n"));
-        assert!(runner.seen.borrow()[1].contains("status: working\n"), "preso in carico prima di Claude");
+        assert!(content.contains("status: review\nai_branch: ai/feed-cat\n"), "{content}");
+        assert!(content.ends_with("Cat food at 8.\n"));
+        assert!(runner.seen.borrow()[1].contains("status: working\n"), "claimed before Claude");
 
         let wt = worktree(&paths);
         let calls = runner.calls.borrow();
         assert_eq!(
             calls[0],
-            ("git".into(), strings(&["worktree", "add", "-b", "ai/sfamare-gatto", wt.to_str().unwrap()]), repo)
+            ("git".into(), strings(&["worktree", "add", "-b", "ai/feed-cat", wt.to_str().unwrap()]), repo)
         );
         let (program, args, cwd) = &calls[1];
         assert_eq!((program.as_str(), cwd), ("claude", &wt));
         assert_eq!(args[0], "-p");
-        assert!(args[1].starts_with("# Istruzioni per gli agenti AI"), "{}", args[1]);
-        assert!(args[1].contains(task.to_str().unwrap()) && args[1].contains("ai/sfamare-gatto"));
-        assert!(paths.root.join(AGENTS_FILE).is_file(), "AGENTS.md creato");
+        assert!(args[1].starts_with("# Instructions for AI agents"), "{}", args[1]);
+        assert!(args[1].contains(task.to_str().unwrap()) && args[1].contains("ai/feed-cat"));
+        assert!(paths.root.join(AGENTS_FILE).is_file(), "AGENTS.md created");
     }
 
     #[test]
     fn claude_failure_marks_task_failed() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
         let runner = FakeRunner::new(&task, vec![Ok(true), Ok(false)]);
         let store = test_store(&paths.root);
         assert_eq!(run(&store, &paths, &task, &runner, today()), Ok(Status::Failed));
@@ -829,33 +829,33 @@ mod tests {
 
     #[test]
     fn worktree_failure_marks_task_failed_and_logs_error() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
         let runner = FakeRunner::new(&task, vec![Ok(false), Ok(false)]);
         let store = test_store(&paths.root);
         let err = run(&store, &paths, &task, &runner, today()).unwrap_err();
         assert!(err.contains("git worktree add"), "{err}");
         assert!(fs::read_to_string(&task).unwrap().contains("status: failed\n"));
-        assert_eq!(runner.calls.borrow().len(), 2, "Claude non parte");
-        let log = fs::read_to_string(paths.cache.join("logs/gatto-sfamare-gatto.log")).unwrap();
+        assert_eq!(runner.calls.borrow().len(), 2, "Claude doesn't start");
+        let log = fs::read_to_string(paths.cache.join("logs/cat-feed-cat.log")).unwrap();
         assert!(log.contains("todos agent-run: git worktree add"), "{log}");
     }
 
     #[test]
     fn existing_branch_without_worktree_is_reattached() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
         let runner = FakeRunner::new(&task, vec![Ok(false), Ok(true), Ok(true)]);
         let store = test_store(&paths.root);
         assert_eq!(run(&store, &paths, &task, &runner, today()), Ok(Status::Review));
         let wt = worktree(&paths);
         assert_eq!(
             runner.calls.borrow()[1].1,
-            strings(&["worktree", "add", wt.to_str().unwrap(), "ai/sfamare-gatto"])
+            strings(&["worktree", "add", wt.to_str().unwrap(), "ai/feed-cat"])
         );
     }
 
     #[test]
     fn existing_worktree_is_reused_without_git() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
         fs::create_dir_all(worktree(&paths)).unwrap();
         let runner = FakeRunner::new(&task, vec![]);
         let store = test_store(&paths.root);
@@ -867,9 +867,9 @@ mod tests {
 
     #[test]
     fn base_branch_is_passed_to_worktree_add() {
-        let (_dir, paths, task, repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, repo) = setup("feed-cat.md");
         write(
-            &paths.root.join("Gatto/.project.yml"),
+            &paths.root.join("Cat/.project.yml"),
             &format!("repo: '{}'\nbase: develop\n", repo.display()),
         );
         let runner = FakeRunner::new(&task, vec![]);
@@ -879,8 +879,8 @@ mod tests {
 
     #[test]
     fn task_without_ai_tag_is_refused_untouched() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
-        let original = "---\ntitle: Sfamare gatto\ntags: [gatto]\n---\n";
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
+        let original = "---\ntitle: Feed cat\ntags: [cat]\n---\n";
         write(&task, original);
         let runner = FakeRunner::new(&task, vec![]);
         let err = run(&test_store(&paths.root), &paths, &task, &runner, today()).unwrap_err();
@@ -891,8 +891,8 @@ mod tests {
 
     #[test]
     fn missing_config_fails_the_claimed_task() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
-        fs::remove_file(paths.root.join("Gatto/.project.yml")).unwrap();
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
+        fs::remove_file(paths.root.join("Cat/.project.yml")).unwrap();
         let runner = FakeRunner::new(&task, vec![]);
         let err = run(&test_store(&paths.root), &paths, &task, &runner, today()).unwrap_err();
         assert!(err.contains(".project.yml"), "{err}");
@@ -901,26 +901,26 @@ mod tests {
 
     #[test]
     fn custom_agents_md_is_kept_and_used() {
-        let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
-        write(&paths.root.join(AGENTS_FILE), "# Mie regole\n");
+        let (_dir, paths, task, _repo) = setup("feed-cat.md");
+        write(&paths.root.join(AGENTS_FILE), "# My rules\n");
         let runner = FakeRunner::new(&task, vec![]);
         run(&test_store(&paths.root), &paths, &task, &runner, today()).unwrap();
-        assert!(runner.calls.borrow()[1].1[1].starts_with("# Mie regole\n"));
-        assert_eq!(fs::read_to_string(paths.root.join(AGENTS_FILE)).unwrap(), "# Mie regole\n");
+        assert!(runner.calls.borrow()[1].1[1].starts_with("# My rules\n"));
+        assert_eq!(fs::read_to_string(paths.root.join(AGENTS_FILE)).unwrap(), "# My rules\n");
     }
 
     #[test]
     fn file_names_that_are_not_slugs_give_valid_branches() {
-        let (_dir, paths, task, _repo) = setup("Sfamare il Gatto.md");
+        let (_dir, paths, task, _repo) = setup("Feed The Cat.md");
         let job = Job::new(&task, &paths);
-        assert_eq!(job.branch, "ai/sfamare-il-gatto");
-        assert_eq!(job.worktree, paths.cache.join("worktrees/gatto/sfamare-il-gatto"));
-        assert_eq!(job.log, paths.cache.join("logs/gatto-sfamare-il-gatto.log"));
+        assert_eq!(job.branch, "ai/feed-the-cat");
+        assert_eq!(job.worktree, paths.cache.join("worktrees/cat/feed-the-cat"));
+        assert_eq!(job.log, paths.cache.join("logs/cat-feed-the-cat.log"));
     }
 
     #[test]
     fn claude_args_grant_edits_git_and_project_tools_within_budget() {
-        let (_dir, paths, task, repo) = setup("sfamare-gatto.md");
+        let (_dir, paths, task, repo) = setup("feed-cat.md");
         let job = Job::new(&task, &paths);
         let cfg = ProjectConfig {
             repo,
@@ -928,10 +928,10 @@ mod tests {
             max_budget_usd: DEFAULT_BUDGET_USD,
             allowed_tools: vec!["Bash(cargo:*)".into()],
         };
-        let args = claude_args("fai", &job, &cfg);
-        let project = paths.root.join("Gatto");
+        let args = claude_args("do it", &job, &cfg);
+        let project = paths.root.join("Cat");
         let mut expected = strings(&[
-            "-p", "fai", "--permission-mode", "acceptEdits", "--add-dir", project.to_str().unwrap(),
+            "-p", "do it", "--permission-mode", "acceptEdits", "--add-dir", project.to_str().unwrap(),
             "--max-budget-usd", "5", "--allowedTools",
         ]);
         expected.extend(strings(&BASE_TOOLS));
@@ -943,50 +943,50 @@ mod tests {
 
 - [ ] **Step 2: Implement until it passes**
 
-`assets/AGENTS.md` (the default written to `~/.TODOS/AGENTS.md`; Italian, user-editable):
+`assets/AGENTS.md` (the default written to `~/.TODOS/AGENTS.md`; English, user-editable):
 
 ~~~markdown
-# Istruzioni per gli agenti AI
+# Instructions for AI agents
 
-Stai lavorando in autonomia su un task dell'app TODOS. Nessuno risponde a domande mentre
-lavori: decidi da solo e scrivi le decisioni nel report.
+You are working autonomously on a task of the TODOS app. Nobody answers questions while
+you work: decide on your own and write your decisions in the report.
 
-## Regole
+## Rules
 
-1. Lavora solo su questo task. Non toccare altri task o note.
-2. Lavora nel worktree indicato in fondo (è la directory corrente), sul branch indicato.
-   Non cambiare branch e non fare merge, rebase o push.
-3. Leggi per primo il file del task: titolo e corpo sono la specifica.
-4. Esplora il codice, implementa ed esegui i test del progetto se ci sono.
-5. Committa sul branch con messaggi chiari (anche più commit).
-6. Non modificare il frontmatter del task (le righe tra i due `---` in cima): lo stato lo
-   aggiorna `todos` quando hai finito.
-7. Alla fine APPENDI in fondo al file del task il report qui sotto, anche se non hai finito o
-   sei rimasto bloccato. Poi termina normalmente.
+1. Work only on this task. Don't touch other tasks or notes.
+2. Work in the worktree given at the bottom (it's the current directory), on the given branch.
+   Don't switch branches and don't merge, rebase or push.
+3. Read the task file first: title and body are the specification.
+4. Explore the code, implement, and run the project's tests if there are any.
+5. Commit on the branch with clear messages (several commits are fine).
+6. Don't edit the task's frontmatter (the lines between the two `---` at the top): `todos`
+   updates the status when you are done.
+7. At the end APPEND the report below to the end of the task file, even if you didn't finish or
+   got stuck. Then exit normally.
 
 ## Report
 
 ```
-## Report AI (AAAA-MM-GG)
+## AI Report (YYYY-MM-DD)
 
-### Implementazione
-Cosa hai fatto e dove (file, funzioni); come l'hai verificato (test eseguiti e risultato).
+### Implementation
+What you did and where (files, functions); how you verified it (tests run and result).
 
-### Parti mancanti
-Cosa non hai fatto o non funziona ancora, e perché. "Nessuna" se è tutto fatto.
+### Missing parts
+What you didn't do or doesn't work yet, and why. "None" if everything is done.
 
-### Decisioni prese
-Scelte non ovvie e alternative scartate.
+### Decisions made
+Non-obvious choices and discarded alternatives.
 
 ### Branch
-`<branch>`: numero di commit e come provare le modifiche.
+`<branch>`: number of commits and how to try the changes.
 ```
 ~~~
 
 `src/store.rs`, in `impl Store`:
 
 ```rust
-    /// Un singolo task letto dal disco (mai un errore: un file illeggibile è `invalid`).
+    /// A single task read from disk (never an error: an unreadable file is `invalid`).
     pub fn task(&self, path: &Path) -> TaskEntry {
         load_task(path)
     }
@@ -995,9 +995,9 @@ Scelte non ovvie e alternative scartate.
 `src/agent.rs` (above the tests):
 
 ```rust
-//! `todos agent-run <task>`: fa lavorare Claude Code su un task in un git worktree dedicato.
-//! Solo questo processo scrive il frontmatter del task (`status`, `ai_branch`);
-//! Claude scrive solo il report nel corpo.
+//! `todos agent-run <task>`: has Claude Code work on a task in a dedicated git worktree.
+//! Only this process writes the task's frontmatter (`status`, `ai_branch`);
+//! Claude writes only the report in the body.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -1010,11 +1010,11 @@ use crate::config::ProjectConfig;
 use crate::store::{Store, AI_TAG};
 use crate::task::{self, Status};
 
-/// Istruzioni per gli agenti, in `<root>/AGENTS.md`.
+/// Instructions for the agents, in `<root>/AGENTS.md`.
 pub const AGENTS_FILE: &str = "AGENTS.md";
 const DEFAULT_AGENTS: &str = include_str!("../assets/AGENTS.md");
 
-/// Comandi git sempre concessi a Claude, oltre a `allowed_tools` del progetto.
+/// Git commands always granted to Claude, on top of the project's `allowed_tools`.
 const BASE_TOOLS: [&str; 5] = [
     "Bash(git add:*)",
     "Bash(git commit:*)",
@@ -1023,14 +1023,14 @@ const BASE_TOOLS: [&str; 5] = [
     "Bash(git log:*)",
 ];
 
-/// `root` = `~/.TODOS`; `cache` = `~/.cache/todos` (worktree e log: fuori da `root`, così il
-/// watcher della TUI non ricarica a ogni riga di log).
+/// `root` = `~/.TODOS`; `cache` = `~/.cache/todos` (worktrees and logs: outside `root`, so the
+/// TUI watcher doesn't reload on every log line).
 pub struct Paths {
     pub root: PathBuf,
     pub cache: PathBuf,
 }
 
-/// Dove e come lavora l'agente su un task, ricavato dal path del task.
+/// Where and how the agent works on a task, derived from the task's path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub task: PathBuf,
@@ -1044,7 +1044,7 @@ impl Job {
     pub fn new(task: &Path, paths: &Paths) -> Job {
         let project = task.parent().map(Path::to_path_buf).unwrap_or_default();
         let slug = slug_of(task.file_stem(), "task");
-        let project_slug = slug_of(project.file_name(), "progetto");
+        let project_slug = slug_of(project.file_name(), "project");
         Job {
             task: task.to_path_buf(),
             branch: format!("ai/{slug}"),
@@ -1060,9 +1060,9 @@ fn slug_of(name: Option<&std::ffi::OsStr>, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// Esegue comandi esterni. In produzione: processi veri con l'output aggiunto al log.
+/// Runs external commands. In production: real processes with their output appended to the log.
 pub trait Runner {
-    /// Esegue `program args` in `cwd`; `Ok(true)` se termina con successo.
+    /// Runs `program args` in `cwd`; `Ok(true)` if it exits successfully.
     fn run(&self, program: &str, args: &[String], cwd: &Path, log: &Path) -> Result<bool, String>;
 }
 
@@ -1088,14 +1088,14 @@ impl Runner for ProcessRunner {
     }
 }
 
-/// Istruzioni generali (`AGENTS.md`) seguite dai dati di questo task.
+/// General instructions (`AGENTS.md`) followed by the data of this task.
 pub fn build_prompt(agents_md: &str, job: &Job, today: NaiveDate) -> String {
     format!(
-        "{agents_md}\n\n---\n\n# Il tuo task\n\n\
-         - File del task (leggilo per primo, poi appendi in fondo il report): {}\n\
-         - Worktree in cui lavori (directory corrente): {}\n\
+        "{agents_md}\n\n---\n\n# Your task\n\n\
+         - Task file (read it first, then append the report at the end): {}\n\
+         - Worktree you work in (current directory): {}\n\
          - Branch: {}\n\
-         - Data di oggi: {}\n",
+         - Today's date: {}\n",
         job.task.display(),
         job.worktree.display(),
         job.branch,
@@ -1103,14 +1103,14 @@ pub fn build_prompt(agents_md: &str, job: &Job, today: NaiveDate) -> String {
     )
 }
 
-/// Il prompt va subito dopo `-p`: `--allowedTools` accetta più valori e va in fondo.
+/// The prompt goes right after `-p`: `--allowedTools` takes several values and goes last.
 pub fn claude_args(prompt: &str, job: &Job, cfg: &ProjectConfig) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-p".into(),
         prompt.into(),
         "--permission-mode".into(),
         "acceptEdits".into(),
-        // Per poter appendere il report al file del task, che sta fuori dal worktree.
+        // So the report can be appended to the task file, which lives outside the worktree.
         "--add-dir".into(),
         job.project.display().to_string(),
         "--max-budget-usd".into(),
@@ -1122,7 +1122,7 @@ pub fn claude_args(prompt: &str, job: &Job, cfg: &ProjectConfig) -> Vec<String> 
     args
 }
 
-/// Legge `<root>/AGENTS.md`, creandolo dal testo di default se manca. Non lo sovrascrive mai.
+/// Reads `<root>/AGENTS.md`, creating it from the default text if missing. Never overwrites it.
 pub fn ensure_agents_md(root: &Path) -> Result<String, String> {
     let path = root.join(AGENTS_FILE);
     if !path.exists() {
@@ -1131,8 +1131,8 @@ pub fn ensure_agents_md(root: &Path) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Prende in carico il task (`status: working`), prepara il worktree, lancia Claude e alla fine
-/// imposta `review` (uscita 0) o `failed`. Ogni errore finisce anche nel log.
+/// Claims the task (`status: working`), prepares the worktree, launches Claude and at the end
+/// sets `review` (exit 0) or `failed`. Every error also ends up in the log.
 pub fn run(
     store: &Store,
     paths: &Paths,
@@ -1164,13 +1164,13 @@ pub fn run(
 fn claim(store: &Store, job: &Job) -> Result<(), String> {
     let entry = store.task(&job.task);
     if entry.invalid {
-        return Err("YAML non valido nel task: correggilo prima".into());
+        return Err("invalid YAML in the task: fix it first".into());
     }
     if entry.completed {
-        return Err("il task è già completato".into());
+        return Err("the task is already completed".into());
     }
     if !entry.is_ai() {
-        return Err(format!("il task non ha il tag {AI_TAG}"));
+        return Err(format!("the task doesn't have the {AI_TAG} tag"));
     }
     store
         .set_status(&job.task, Some(Status::Working))
@@ -1192,8 +1192,8 @@ fn work(
     runner.run("claude", &claude_args(&prompt, job, &cfg), &job.worktree, &job.log)
 }
 
-/// Crea il worktree su un branch nuovo; se il branch esiste già (worktree cancellato a mano) lo
-/// riaggancia; se il worktree esiste già (rilancio) lo riusa così com'è.
+/// Creates the worktree on a new branch; if the branch already exists (worktree deleted by hand) it
+/// reattaches it; if the worktree already exists (restart) it reuses it as is.
 fn add_worktree(runner: &dyn Runner, job: &Job, cfg: &ProjectConfig) -> Result<(), String> {
     if job.worktree.exists() {
         return Ok(());
@@ -1212,7 +1212,7 @@ fn add_worktree(runner: &dyn Runner, job: &Job, cfg: &ProjectConfig) -> Result<(
     if runner.run("git", &existing, &cfg.repo, &job.log)? {
         Ok(())
     } else {
-        Err(format!("git worktree add fallito: vedi {}", job.log.display()))
+        Err(format!("git worktree add failed: see {}", job.log.display()))
     }
 }
 
@@ -1237,10 +1237,10 @@ fn cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/todos"))
 }
 
-/// `todos agent-run <file del task>`: esecuzione senza TUI, lanciata dal tasto `X`.
+/// `todos agent-run <task file>`: run without the TUI, launched by the `X` key.
 fn agent_run(store: &Store, root: PathBuf, task: &Path) -> ExitCode {
     let Some(cache) = cache_dir() else {
-        eprintln!("todos: variabile HOME non impostata");
+        eprintln!("todos: HOME variable not set");
         return ExitCode::FAILURE;
     };
     let paths = agent::Paths { root, cache };
@@ -1261,7 +1261,7 @@ and in `main()`, right after `store.init()` succeeds:
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "agent-run") {
         let Some(task) = args.get(2) else {
-            eprintln!("uso: todos agent-run <file del task>");
+            eprintln!("usage: todos agent-run <task file>");
             return ExitCode::FAILURE;
         };
         return agent_run(&store, root, Path::new(task));
@@ -1300,7 +1300,7 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
   `Mode::Confirm`)
 
 ```rust
-    // --- Agenti AI ---
+    // --- AI agents ---
 
     #[test]
     fn x_toggles_ai_tag_and_cursor_follows_task() {
@@ -1308,21 +1308,21 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
         let a = dir.path().join("General/a.md");
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('x')]);
-        assert!(fs::read_to_string(&a).unwrap().contains("tags: [gatto, AI]\n"));
+        assert!(fs::read_to_string(&a).unwrap().contains("tags: [cat, AI]\n"));
         assert_eq!(
             task_titles(&app),
-            vec!["rotto", "comprare le crocchette", "comprare un gatto"],
-            "in CODA AI, dopo i gruppi di priorità"
+            vec!["broken", "buy cat food", "buy a cat"],
+            "in AI QUEUE, after the priority groups"
         );
         assert_eq!(app.tasks[app.task_sel].task.path, a);
         press(&mut app, &[Char('x')]);
-        assert!(fs::read_to_string(&a).unwrap().contains("tags: [gatto]\n"));
+        assert!(fs::read_to_string(&a).unwrap().contains("tags: [cat]\n"));
     }
 
     #[test]
     fn x_on_invalid_task_or_note_explains() {
         let dir = fixture_root();
-        write(&dir.path().join("General/NOTES/n.md"), "---\ntitle: nota\n---\n");
+        write(&dir.path().join("General/NOTES/n.md"), "---\ntitle: note\n---\n");
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Char('x')]);
         assert_eq!(app.status.as_deref(), Some(INVALID_YAML));
@@ -1338,7 +1338,7 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
         let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
         press(&mut app, &[Char('l'), Char('x'), Char('X')]);
         assert_eq!(*launcher.0.borrow(), vec![dir.path().join("General/a.md")]);
-        assert!(app.status.as_deref().unwrap().contains("Claude avviato"), "{:?}", app.status);
+        assert!(app.status.as_deref().unwrap().contains("Claude started"), "{:?}", app.status);
     }
 
     #[test]
@@ -1347,12 +1347,12 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
         let launcher = RecordingLauncher::default();
         let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
         press(&mut app, &[Char('l'), Char('X')]);
-        assert!(app.status.as_deref().unwrap().contains("Premi prima x"), "{:?}", app.status);
+        assert!(app.status.as_deref().unwrap().contains("Press x first"), "{:?}", app.status);
         press(&mut app, &[Char('x'), Char('X')]);
         assert!(app.status.as_deref().unwrap().contains(".project.yml"), "{:?}", app.status);
         press(&mut app, &[Down, Down, Char('X')]);
-        assert_eq!(app.tasks[app.task_sel].task.title, "comprare un gatto");
-        assert_eq!(app.status.as_deref(), Some("Il task è già completato"));
+        assert_eq!(app.tasks[app.task_sel].task.title, "buy a cat");
+        assert_eq!(app.status.as_deref(), Some("The task is already completed"));
         assert!(launcher.0.borrow().is_empty());
     }
 
@@ -1363,7 +1363,7 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
         configure_project(&dir.path().join("General"));
         write(
             &a,
-            "---\ntitle: comprare le crocchette\ncreated: 2026-01-01\ntags: [gatto, AI]\nstatus: working\n---\n",
+            "---\ntitle: buy cat food\ncreated: 2026-01-01\ntags: [cat, AI]\nstatus: working\n---\n",
         );
         let launcher = RecordingLauncher::default();
         let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
@@ -1374,7 +1374,7 @@ git commit -m "feat: todos agent-run runs Claude Code on an AI task in a git wor
             app.mode,
             Mode::Confirm {
                 target: a.clone(),
-                prompt: "Claude sta già lavorando su \"comprare le crocchette\". Rilanciarlo?".into(),
+                prompt: "Claude is already working on \"buy cat food\". Restart it?".into(),
                 action: ConfirmAction::Relaunch,
             }
         );
@@ -1391,17 +1391,17 @@ In `src/app.rs`: import `use crate::store::{ProjectSummary, Store, StoreError, T
 and `use crate::task::Status;`. Add after `Opener`:
 
 ```rust
-/// Avvia un agente AI su un task. In produzione: `todos agent-run <task>` in background.
+/// Starts an AI agent on a task. In production: `todos agent-run <task>` in the background.
 pub trait Launcher {
     fn launch(&self, task: &Path) -> Result<(), String>;
 }
 
-/// Cosa fa `y` nella conferma.
+/// What `y` does in the confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAction {
-    /// Sposta `target` nel Cestino.
+    /// Moves `target` to the Trash.
     Delete,
-    /// Rilancia l'agente su `target`, che risulta già in lavorazione.
+    /// Restarts the agent on `target`, which is already marked as in progress.
     Relaunch,
 }
 ```
@@ -1415,13 +1415,13 @@ New `handle_confirm`:
 ```rust
     fn handle_confirm(&mut self, target: &Path, action: ConfirmAction, code: KeyCode) {
         if !matches!(code, KeyCode::Char('y' | 'Y')) {
-            self.status = Some("Annullato".into());
+            self.status = Some("Cancelled".into());
             return;
         }
         match action {
             ConfirmAction::Delete => match self.store.delete(target) {
                 Ok(()) => {
-                    self.status = Some("Spostato nel Cestino".into());
+                    self.status = Some("Moved to the Trash".into());
                     self.reload();
                 }
                 Err(e) => self.status = Some(e.to_string()),
@@ -1441,7 +1441,7 @@ In `handle_normal`, next to the `p` arm:
 New methods:
 
 ```rust
-    /// Il task selezionato, se si può modificare; altrimenti spiega perché nella riga di stato.
+    /// The selected task, if it can be edited; otherwise explains why in the status line.
     fn editable_task(&mut self) -> Option<TaskEntry> {
         let t = self.selected_task()?.clone();
         if t.note {
@@ -1455,7 +1455,7 @@ New methods:
         Some(t)
     }
 
-    /// Mette o toglie il task dalla coda AI. Il cursore segue il task nel nuovo gruppo.
+    /// Puts the task in or takes it out of the AI queue. The cursor follows the task into its new group.
     fn toggle_ai(&mut self) {
         let Some(t) = self.editable_task() else {
             return;
@@ -1466,18 +1466,18 @@ New methods:
         }
     }
 
-    /// Avvia Claude sul task: serve il tag AI e un progetto configurato (`.project.yml`).
+    /// Starts Claude on the task: requires the AI tag and a configured project (`.project.yml`).
     fn start_agent(&mut self) {
         let Some(t) = self.editable_task() else {
             return;
         };
         if t.completed {
-            self.status = Some("Il task è già completato".into());
+            self.status = Some("The task is already completed".into());
             return;
         }
         if !t.is_ai() {
             self.status = Some(format!(
-                "Premi prima x: Claude lavora solo sui task con il tag {AI_TAG}"
+                "Press x first: Claude only works on tasks with the {AI_TAG} tag"
             ));
             return;
         }
@@ -1488,7 +1488,7 @@ New methods:
         }
         if t.status == Some(Status::Working) {
             self.mode = Mode::Confirm {
-                prompt: format!("Claude sta già lavorando su \"{}\". Rilanciarlo?", t.title),
+                prompt: format!("Claude is already working on \"{}\". Restart it?", t.title),
                 target: t.path,
                 action: ConfirmAction::Relaunch,
             };
@@ -1499,7 +1499,7 @@ New methods:
 
     fn launch(&mut self, task: &Path) {
         self.status = Some(match self.launcher.launch(task) {
-            Ok(()) => "Claude avviato: il task passa in IN LAVORAZIONE".into(),
+            Ok(()) => "Claude started: the task moves to IN PROGRESS".into(),
             Err(e) => e,
         });
     }
@@ -1508,7 +1508,7 @@ New methods:
 `src/testutil.rs` (import `Launcher` from `crate::app`):
 
 ```rust
-/// Registra i task passati all'agente invece di lanciare processi.
+/// Records the tasks handed to the agent instead of launching processes.
 #[derive(Clone, Default)]
 pub struct RecordingLauncher(pub Rc<RefCell<Vec<PathBuf>>>);
 
@@ -1536,24 +1536,24 @@ pub fn app_with_launcher(
 `use todos::app::{App, Launcher, Opener};`):
 
 ```rust
-/// Lancia `todos agent-run <task>` staccato dalla TUI: continua anche se la TUI si chiude.
+/// Launches `todos agent-run <task>` detached from the TUI: it keeps going even if the TUI closes.
 struct AgentLauncher;
 
 impl Launcher for AgentLauncher {
     fn launch(&self, task: &Path) -> Result<(), String> {
         let exe = std::env::current_exe()
-            .map_err(|e| format!("Impossibile avviare l'agente: {e}"))?;
+            .map_err(|e| format!("Can't start the agent: {e}"))?;
         let mut child = Command::new(exe)
             .arg("agent-run")
             .arg(task)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            // Gruppo di processi proprio: non riceve Ctrl-C né la chiusura del terminale.
+            // Its own process group: it receives neither Ctrl-C nor the terminal closing.
             .process_group(0)
             .spawn()
-            .map_err(|e| format!("Impossibile avviare l'agente: {e}"))?;
-        // Raccoglie l'uscita, così non restano processi zombie finché la TUI è aperta.
+            .map_err(|e| format!("Can't start the agent: {e}"))?;
+        // Reaps the exit, so no zombie processes are left while the TUI is open.
         thread::spawn(move || {
             let _ = child.wait();
         });
@@ -1602,39 +1602,39 @@ git commit -m "feat(app): x queues a task for Claude, X launches the agent"
     fn ai_groups_sit_before_notes_with_status_markers() {
         let dir = tempfile::tempdir().unwrap();
         let g = dir.path().join("General");
-        write(&g.join("basso.md"), "---\ntitle: basso\npriority: low\n---\n");
-        write(&g.join("coda.md"), "---\ntitle: coda\ntags: [AI]\n---\n");
-        write(&g.join("lavoro.md"), "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n");
-        write(&g.join("fallito.md"), "---\ntitle: fallito\ntags: [AI]\nstatus: failed\n---\n");
-        write(&g.join("testare.md"), "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n");
-        write(&g.join("NOTES/nota.md"), "---\ntitle: nota\n---\n");
+        write(&g.join("minor.md"), "---\ntitle: minor\npriority: low\n---\n");
+        write(&g.join("queued.md"), "---\ntitle: queued\ntags: [AI]\n---\n");
+        write(&g.join("work.md"), "---\ntitle: work\ntags: [AI]\nstatus: working\n---\n");
+        write(&g.join("failed.md"), "---\ntitle: failed\ntags: [AI]\nstatus: failed\n---\n");
+        write(&g.join("to-test.md"), "---\ntitle: to test\ntags: [AI]\nstatus: review\n---\n");
+        write(&g.join("NOTES/note.md"), "---\ntitle: note\n---\n");
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l')]);
         let s = screen_sized(&app, 120, 60);
         let order = [
             line_of(&s, "LOW"),
-            line_of(&s, "[ ] basso"),
-            line_of(&s, "CODA AI"),
-            line_of(&s, "[ ] coda  #AI"),
-            line_of(&s, "IN LAVORAZIONE"),
-            line_of(&s, "[ ] ⟳ lavoro  #AI"),
-            line_of(&s, "DA TESTARE"),
-            line_of(&s, "[ ] ✗ fallito  #AI"),
-            line_of(&s, "[ ] testare  #AI"),
-            line_of(&s, "NOTE"),
+            line_of(&s, "[ ] minor"),
+            line_of(&s, "AI QUEUE"),
+            line_of(&s, "[ ] queued  #AI"),
+            line_of(&s, "IN PROGRESS"),
+            line_of(&s, "[ ] ⟳ work  #AI"),
+            line_of(&s, "TO TEST"),
+            line_of(&s, "[ ] ✗ failed  #AI"),
+            line_of(&s, "[ ] to test  #AI"),
+            line_of(&s, "NOTES"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(s.contains("x coda AI") && s.contains("X avvia Claude"), "aiuto:\n{s}");
+        assert!(s.contains("x AI queue") && s.contains("X launch Claude"), "help:\n{s}");
     }
 ```
 
 - [ ] **Step 2: Implement until it passes**
 
 `use crate::task::Status;`. In `task_rows`, replace the group computation and update the doc
-comment ("HIGH, MEDIUM, LOW, CODA AI, IN LAVORAZIONE, DA TESTARE, NOTE, COMPLETATI"):
+comment ("HIGH, MEDIUM, LOW, AI QUEUE, IN PROGRESS, TO TEST, NOTES, COMPLETED"):
 
 ```rust
-            let group = if t.note { "NOTE" } else { t.group().label() };
+            let group = if t.note { "NOTES" } else { t.group().label() };
 ```
 
 In `task_item`, after the checkbox span:
@@ -1649,14 +1649,14 @@ In `task_item`, after the checkbox span:
     }
 ```
 
-In `help_lines`, insert `x coda AI  X avvia Claude  ` after `p priorità  ` in both the
+In `help_lines`, insert `x AI queue  X launch Claude  ` after `p priority  ` in both the
 `Focus::Tasks` and `Focus::Preview` texts.
 
 `README.md` changes:
 - Keys table, after `p`: `| x | Add / remove the AI tag: queue the task for Claude |` and
   `| X (shift-x) | Start Claude on the selected AI task (asks for y if it is already running) |`.
-- Layout section: the groups list becomes `HIGH`, `MEDIUM`, `LOW`, `CODA AI`,
-  `IN LAVORAZIONE`, `DA TESTARE`, `NOTE`, `COMPLETATI`.
+- Layout section: the groups list becomes `HIGH`, `MEDIUM`, `LOW`, `AI QUEUE`,
+  `IN PROGRESS`, `TO TEST`, `NOTES`, `COMPLETED`.
 - Task file format table: rows `status` (`working` / `review` / `failed`, or empty → no
   status) and `ai_branch` (written by the agent: the git branch with its work).
 - New section `## AI agents` after `## Notes`:
@@ -1675,14 +1675,14 @@ Claude Code can work on tasks by itself, one git worktree per task.
    allowed_tools: ["Bash(cargo:*)"]  # optional: extra tools Claude may use without asking
    ```
 
-2. Press `x` on a task to tag it `AI`: it moves to `CODA AI`. Claude only works on tasks
+2. Press `x` on a task to tag it `AI`: it moves to `AI QUEUE`. Claude only works on tasks
    with this tag.
-3. Press `X` to start Claude. The task moves to `IN LAVORAZIONE` (`⟳`). The app runs
+3. Press `X` to start Claude. The task moves to `IN PROGRESS` (`⟳`). The app runs
    `todos agent-run <task>` in the background, which keeps going if you quit the app.
    Claude works in `~/.cache/todos/worktrees/<project>/<task>` on branch `ai/<task>` and
    commits there. It never merges or pushes.
-4. When Claude finishes, it appends a `## Report AI` section to the task (what it did, what is
-   missing, decisions taken) and the task moves to `DA TESTARE`. If the run fails, the task is
+4. When Claude finishes, it appends a `## AI Report` section to the task (what it did, what is
+   missing, decisions taken) and the task moves to `TO TEST`. If the run fails, the task is
    marked `✗`. The output is in `~/.cache/todos/logs/<project>-<task>.log`.
 5. Review the branch, merge it yourself, then complete the task with `space`. To run Claude
    again, press `X`.
@@ -1713,18 +1713,18 @@ No code; this checks the whole flow. It spends real API credit (capped at 1 USD)
 ```bash
 cargo install --path .
 S=$(mktemp -d) && git -C "$S" init -q repo && git -C "$S/repo" commit -q --allow-empty -m init
-mkdir -p "$S/todos/Prova"
-printf "repo: %s/repo\nmax_budget_usd: 1\n" "$S" > "$S/todos/Prova/.project.yml"
-printf -- "---\ntitle: aggiungi hello\ntags: [AI]\n---\nCrea hello.txt con scritto ciao.\n" > "$S/todos/Prova/aggiungi-hello.md"
-TODOS_DIR="$S/todos" todos agent-run "$S/todos/Prova/aggiungi-hello.md"; echo "exit $?"
-cat "$S/todos/Prova/aggiungi-hello.md"
-git -C "$S/repo" log --oneline ai/aggiungi-hello
-tail -20 ~/.cache/todos/logs/prova-aggiungi-hello.log
+mkdir -p "$S/todos/Test"
+printf "repo: %s/repo\nmax_budget_usd: 1\n" "$S" > "$S/todos/Test/.project.yml"
+printf -- "---\ntitle: add hello\ntags: [AI]\n---\nCreate hello.txt containing hello.\n" > "$S/todos/Test/add-hello.md"
+TODOS_DIR="$S/todos" todos agent-run "$S/todos/Test/add-hello.md"; echo "exit $?"
+cat "$S/todos/Test/add-hello.md"
+git -C "$S/repo" log --oneline ai/add-hello
+tail -20 ~/.cache/todos/logs/test-add-hello.log
 ```
 
-Expected: exit 0; frontmatter has `status: review` and `ai_branch: ai/aggiungi-hello`; the body
-ends with `## Report AI (...)`; the branch has a commit adding `hello.txt`.
+Expected: exit 0; frontmatter has `status: review` and `ai_branch: ai/add-hello`; the body
+ends with `## AI Report (...)`; the branch has a commit adding `hello.txt`.
 
 - [ ] **Step 2: TUI flow** (manual, in a terminal): `TODOS_DIR="$S/todos" todos`, create a task,
-  then `x` (CODA AI) → `X` (IN LAVORAZIONE ⟳) → wait → DA TESTARE, with the report visible in
-  the preview. Then clean up: `git -C "$S/repo" worktree prune; rm -rf "$S" ~/.cache/todos/worktrees/prova ~/.cache/todos/logs/prova-*`.
+  then `x` (AI QUEUE) → `X` (IN PROGRESS ⟳) → wait → TO TEST, with the report visible in
+  the preview. Then clean up: `git -C "$S/repo" worktree prune; rm -rf "$S" ~/.cache/todos/worktrees/test ~/.cache/todos/logs/test-*`.

@@ -62,10 +62,10 @@ TODOS_DIR=~/work-todos todos
 
 - **Projects**: each project with its `open/total` task count. `General` is always first.
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
-  the AI groups (`IN PROGRESS`, `TO TEST`, see [AI agents](#ai-agents)), then the
-  project's notes under `NOTES` (no checkbox), then completed tasks at the bottom under
+  the project's notes under `NOTES` (no checkbox), then completed tasks at the bottom under
   `COMPLETED`. Each task and note shows its tags after the title as `#tag` (e.g. `#cat`),
-  then whoever it is assigned to as `@name` (e.g. `@alice`, `@AI`).
+  then whoever it is assigned to as `@name` (e.g. `@alice`, `@AI`), then its work status, if
+  any (`(working)`, `(ready)`, `(failed)`, see [AI agents](#ai-agents)).
 - **Preview**: the raw content of the selected task or note file.
 
 ### Keys
@@ -179,16 +179,17 @@ The TUI only assigns tasks; it doesn't start any agent. An agent (for example Cl
 running in the project's repository) works on the tasks assigned to it and records its
 progress in the task file:
 
-1. Press `x` on a task to assign it to `AI` (`assigned: [AI]`, shown as `@AI`). The task stays
-   in its priority group. An `AI` tag in `tags:` doesn't count as an assignment.
-2. The agent writes `status: working` while it works on the task: the task moves to
-   `IN PROGRESS` (`⟳`).
+1. Press `x` on a task to assign it to `AI` (`assigned: [AI]`, shown as `@AI`). An `AI` tag in
+   `tags:` doesn't count as an assignment.
+2. The agent writes `status: working` while it works on the task: the row shows
+   `@AI (working)`.
 3. When it is done, the agent writes `status: review` and appends a report to the task body:
-   the task moves to `TO TEST`. `status: failed` also shows there, marked `✗`.
-4. You review the work and complete the task with `space`.
+   the row shows `@AI (ready)`. `status: failed` shows `@AI (failed)`.
+4. You review the work and complete the task with `space`: it moves to `COMPLETED` and keeps
+   its `(ready)` marker.
 
-`status` works for human tasks too: set `status: review` by hand to put a task under
-`TO TEST`.
+The status never moves a task: it stays in its priority group, among the other things to do.
+`status` works for human tasks too: set `status: review` by hand to mark a task `(ready)`.
 
 ### Commands for agents
 

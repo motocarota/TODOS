@@ -16,7 +16,7 @@ with the `todos ai …` commands:
 |---|---|
 | `todos ai projects` | project names |
 | `todos ai list <project>` | AI queue as YAML: open tasks whose `assigned` contains `AI`, not in `review`, already ordered (requirements first). Fields: `file`, `title`, `priority`, `status`, `depends_on`, `blocked_by` |
-| `todos ai status <file> working\|review\|failed` | updates `status:` (the TUI moves the task to the right group) |
+| `todos ai status <file> working\|review\|failed` | updates `status:` (the TUI shows it next to the assignee: `(working)`, `(ready)`, `(failed)`) |
 | `todos ai report <file>` | appends stdin to the end of the task under `## AI Report (date)` |
 
 If `todos` is not on the PATH, stop and tell the user to install it with
@@ -96,5 +96,5 @@ EOF
 ## 5. End
 
 Summary per task: `review` (with the commit hash), `failed` (with reason and stash) or skipped
-(with reason). Remind the user that tasks in `TO TEST` are approved in the TUI with
+(with reason). Remind the user that tasks marked `(ready)` are approved in the TUI with
 `space`.

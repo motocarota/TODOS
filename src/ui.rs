@@ -157,8 +157,8 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// Rows of the task panel: one header per group (HIGH, MEDIUM, LOW, IN PROGRESS,
-/// TO TEST, NOTES, COMPLETED) followed by its tasks.
+/// Rows of the task panel: one header per group (HIGH, MEDIUM, LOW, NOTES, COMPLETED)
+/// followed by its tasks.
 /// Only top-level tasks decide the group: nested ones follow the task that requires them,
 /// indented by two spaces per level.
 /// Also returns the row that `app.task_sel` maps to, which counts only tasks.
@@ -189,13 +189,6 @@ fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
     if !t.note {
         spans.push(Span::raw(if t.completed { "[x] " } else { "[ ] " }));
     }
-    match t.status {
-        Some(Status::Working) => {
-            spans.push(Span::styled("⟳ ", Style::new().fg(Color::Yellow)));
-        }
-        Some(Status::Failed) => spans.push(Span::styled("✗ ", Style::new().fg(Color::Red))),
-        Some(Status::Review) | None => {}
-    }
     if t.invalid {
         spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
     }
@@ -209,12 +202,25 @@ fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
     for (text, color) in badges {
         spans.push(Span::styled(text, Style::new().fg(color)));
     }
+    if let Some(status) = t.status {
+        let (label, color) = status_badge(status);
+        spans.push(Span::styled(format!(" ({label})"), Style::new().fg(color)));
+    }
     let style = if t.completed {
         Style::new().fg(Color::DarkGray)
     } else {
         Style::new()
     };
     ListItem::new(Line::from(spans)).style(style)
+}
+
+/// Label and color of the work status shown after the assignees.
+fn status_badge(status: Status) -> (&'static str, Color) {
+    match status {
+        Status::Working => ("working", Color::Yellow),
+        Status::Review => ("ready", Color::Green),
+        Status::Failed => ("failed", Color::Red),
+    }
 }
 
 fn status_line(app: &App) -> Line<'static> {
@@ -632,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_assignee_is_shown_and_only_status_moves_tasks_into_ai_groups() {
+    fn ai_status_is_shown_after_assignees_and_tasks_stay_in_their_group() {
         let dir = tempfile::tempdir().unwrap();
         let g = dir.path().join("General");
         write(
@@ -655,23 +661,31 @@ mod tests {
             &g.join("to-test.md"),
             "---\ntitle: to test\ntags: [AI]\nstatus: review\n---\n",
         );
+        write(
+            &g.join("approved.md"),
+            "---\ntitle: approved\ncompleted: 2026-12-10\nassigned: [AI]\nstatus: review\n---\n",
+        );
         write(&g.join("NOTES/note.md"), "---\ntitle: note\n---\n");
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('l')]);
         let s = screen_sized(&app, 120, 60);
         let order = [
             line_of(&s, "MEDIUM"),
+            line_of(&s, "[ ] failed  #AI (failed)"),
             line_of(&s, "[ ] queued  @AI"),
+            line_of(&s, "[ ] to test  #AI (ready)"),
+            line_of(&s, "[ ] work  #AI (working)"),
             line_of(&s, "LOW"),
             line_of(&s, "[ ] minor"),
-            line_of(&s, "IN PROGRESS"),
-            line_of(&s, "[ ] ⟳ work  #AI"),
-            line_of(&s, "TO TEST"),
-            line_of(&s, "[ ] ✗ failed  #AI"),
-            line_of(&s, "[ ] to test  #AI"),
             line_of(&s, "NOTES"),
+            line_of(&s, "COMPLETED"),
+            line_of(&s, "[x] approved  @AI (ready)"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(
+            !s.contains("IN PROGRESS") && !s.contains("TO TEST"),
+            "status doesn't move tasks into separate groups:\n{s}"
+        );
         assert!(!s.contains("AI QUEUE"), "{s}");
         assert!(
             s.contains("x assign to AI") && !s.contains("launch Claude"),

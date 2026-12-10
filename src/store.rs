@@ -68,10 +68,6 @@ pub enum Group {
     High,
     Medium,
     Low,
-    /// `status: working`.
-    AiWorking,
-    /// `status: review` or `failed`: the human's turn.
-    Review,
     Completed,
 }
 
@@ -81,27 +77,22 @@ impl Group {
             Self::High => "HIGH",
             Self::Medium => "MEDIUM",
             Self::Low => "LOW",
-            Self::AiWorking => "IN PROGRESS",
-            Self::Review => "TO TEST",
             Self::Completed => "COMPLETED",
         }
     }
 }
 
 impl TaskEntry {
-    /// `completed` wins over `status`, which wins over priority. Assigning to AI doesn't move the task.
+    /// `completed` wins over priority. Neither the assignment nor `status` moves the task: the
+    /// UI shows the status next to the assignees.
     pub fn group(&self) -> Group {
         if self.completed {
             return Group::Completed;
         }
-        match self.status {
-            Some(Status::Working) => Group::AiWorking,
-            Some(Status::Review | Status::Failed) => Group::Review,
-            None => match self.priority {
-                Priority::High => Group::High,
-                Priority::Medium => Group::Medium,
-                Priority::Low => Group::Low,
-            },
+        match self.priority {
+            Priority::High => Group::High,
+            Priority::Medium => Group::Medium,
+            Priority::Low => Group::Low,
         }
     }
 }
@@ -1008,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_groups_sit_between_low_and_completed() {
+    fn status_does_not_move_tasks_out_of_their_priority_group() {
         let dir = fixture_root();
         let root = dir.path();
         let g = root.join("General");
@@ -1034,36 +1025,36 @@ mod tests {
             "---\ntitle: approved\ncreated: 2025-01-01\ncompleted: 2026-12-10\nstatus: review\n---\n",
         );
         let tasks = test_store(root).tasks(&g).unwrap();
+        let groups: Vec<Group> = tasks.iter().map(TaskEntry::group).collect();
         assert_eq!(
             titles(&tasks),
             vec![
                 "queued",
                 "buy cat food",
-                "broken",
-                "low",
-                "work",
                 "failed",
+                "broken",
                 "to test",
+                "work",
+                "low",
                 "approved",
                 "buy a cat",
             ]
         );
-        let groups: Vec<Group> = tasks.iter().map(TaskEntry::group).collect();
         assert_eq!(
             groups,
             vec![
                 Group::High,
                 Group::Medium,
                 Group::Medium,
+                Group::Medium,
+                Group::Medium,
+                Group::Medium,
                 Group::Low,
-                Group::AiWorking,
-                Group::Review,
-                Group::Review,
                 Group::Completed,
                 Group::Completed,
             ]
         );
-        assert_eq!(tasks[4].status, Some(Status::Working));
+        assert_eq!(tasks[5].status, Some(Status::Working));
         assert_eq!(
             tasks[0].assigned,
             vec!["ai".to_string()],
@@ -1141,8 +1132,8 @@ mod tests {
         write(&p.join("NOTES/note.md"), "---\nassigned: [AI]\n---\n");
         let store = test_store(dir.path());
         let queue = store.ai_queue(&p).unwrap();
-        // `failed` is in the TO TEST group, so after HIGH/MEDIUM/LOW.
-        assert_eq!(ai_paths(&queue), vec!["before.md", "after.md", "failed.md"]);
+        // `failed` stays in its priority group (MEDIUM); `after` waits for `before`.
+        assert_eq!(ai_paths(&queue), vec!["failed.md", "before.md", "after.md"]);
         assert!(queue.tasks.iter().all(|t| t.blocked_by.is_empty()));
         assert_eq!(queue.invalid, vec![p.join("broken.md")]);
     }

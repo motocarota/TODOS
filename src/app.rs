@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::store::{ProjectSummary, Store, StoreError, TaskEntry};
+use crate::store::{ProjectSummary, Store, StoreError, TaskEntry, AI_TAG};
+use crate::task::Status;
 use crate::tree::{self, TaskRow};
 
 const INVALID_YAML: &str =
@@ -15,6 +16,20 @@ const NOTE_NOT_TASK: &str = "Le note non si completano e non hanno priorità né
 /// Apre un file in un editor esterno. In produzione: Sublime Text.
 pub trait Opener {
     fn open(&self, path: &Path) -> Result<(), String>;
+}
+
+/// Avvia un agente AI su un task. In produzione: `todos agent-run <task>` in background.
+pub trait Launcher {
+    fn launch(&self, task: &Path) -> Result<(), String>;
+}
+
+/// Cosa fa `y` nella conferma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    /// Sposta `target` nel Cestino.
+    Delete,
+    /// Rilancia l'agente su `target`, che risulta già in lavorazione.
+    Relaunch,
 }
 
 /// Pannello che riceve i tasti. `l`/`→` va avanti (Progetti → Task → Anteprima), `h`/`←` torna indietro.
@@ -45,13 +60,21 @@ pub enum InputKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Input { kind: InputKind, buffer: String },
-    Confirm { target: PathBuf, prompt: String },
+    Input {
+        kind: InputKind,
+        buffer: String,
+    },
+    Confirm {
+        target: PathBuf,
+        prompt: String,
+        action: ConfirmAction,
+    },
 }
 
 pub struct App {
     store: Store,
     opener: Box<dyn Opener>,
+    launcher: Box<dyn Launcher>,
     clock: fn() -> NaiveDate,
     pub focus: Focus,
     pub mode: Mode,
@@ -74,10 +97,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(store: Store, opener: Box<dyn Opener>, clock: fn() -> NaiveDate) -> Self {
+    pub fn new(
+        store: Store,
+        opener: Box<dyn Opener>,
+        launcher: Box<dyn Launcher>,
+        clock: fn() -> NaiveDate,
+    ) -> Self {
         let mut app = Self {
             store,
             opener,
+            launcher,
             clock,
             focus: Focus::Projects,
             mode: Mode::Normal,
@@ -137,7 +166,7 @@ impl App {
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => self.handle_normal(key.code),
             Mode::Input { kind, buffer } => self.handle_input(kind, buffer, key.code),
-            Mode::Confirm { target, .. } => self.handle_confirm(&target, key.code),
+            Mode::Confirm { target, action, .. } => self.handle_confirm(&target, action, key.code),
         }
     }
 
@@ -208,6 +237,8 @@ impl App {
             (Focus::Tasks | Focus::Preview, Enter) => self.open_selected_task(),
             (Focus::Tasks | Focus::Preview, Char(' ')) => self.toggle_selected(),
             (Focus::Tasks | Focus::Preview, Char('p')) => self.cycle_priority(),
+            (Focus::Tasks | Focus::Preview, Char('x')) => self.toggle_ai(),
+            (Focus::Tasks | Focus::Preview, Char('X')) => self.start_agent(),
             _ => {}
         }
     }
@@ -271,17 +302,20 @@ impl App {
         }
     }
 
-    fn handle_confirm(&mut self, target: &Path, code: KeyCode) {
+    fn handle_confirm(&mut self, target: &Path, action: ConfirmAction, code: KeyCode) {
         if !matches!(code, KeyCode::Char('y' | 'Y')) {
             self.status = Some("Annullato".into());
             return;
         }
-        match self.store.delete(target) {
-            Ok(()) => {
-                self.status = Some("Spostato nel Cestino".into());
-                self.reload();
-            }
-            Err(e) => self.status = Some(e.to_string()),
+        match action {
+            ConfirmAction::Delete => match self.store.delete(target) {
+                Ok(()) => {
+                    self.status = Some("Spostato nel Cestino".into());
+                    self.reload();
+                }
+                Err(e) => self.status = Some(e.to_string()),
+            },
+            ConfirmAction::Relaunch => self.launch(target),
         }
     }
 
@@ -318,7 +352,11 @@ impl App {
             }),
         };
         if let Some((target, prompt)) = request {
-            self.mode = Mode::Confirm { target, prompt };
+            self.mode = Mode::Confirm {
+                target,
+                prompt,
+                action: ConfirmAction::Delete,
+            };
         }
     }
 
@@ -387,6 +425,69 @@ impl App {
             Ok(()) => self.reload(),
             Err(e) => self.status = Some(e.to_string()),
         }
+    }
+
+    /// Il task selezionato, se si può modificare; altrimenti spiega perché nella riga di stato.
+    fn editable_task(&mut self) -> Option<TaskEntry> {
+        let t = self.selected_task()?.clone();
+        if t.note {
+            self.status = Some(NOTE_NOT_TASK.into());
+            return None;
+        }
+        if t.invalid {
+            self.status = Some(INVALID_YAML.into());
+            return None;
+        }
+        Some(t)
+    }
+
+    /// Mette o toglie il task dalla coda AI. Il cursore segue il task nel nuovo gruppo.
+    fn toggle_ai(&mut self) {
+        let Some(t) = self.editable_task() else {
+            return;
+        };
+        match self.store.toggle_tag(&t.path, AI_TAG) {
+            Ok(()) => self.reload(),
+            Err(e) => self.status = Some(e.to_string()),
+        }
+    }
+
+    /// Avvia Claude sul task: serve il tag AI e un progetto configurato (`.project.yml`).
+    fn start_agent(&mut self) {
+        let Some(t) = self.editable_task() else {
+            return;
+        };
+        if t.completed {
+            self.status = Some("Il task è già completato".into());
+            return;
+        }
+        if !t.is_ai() {
+            self.status = Some(format!(
+                "Premi prima x: Claude lavora solo sui task con il tag {AI_TAG}"
+            ));
+            return;
+        }
+        let project = t.path.parent().unwrap_or(Path::new(""));
+        if let Err(e) = self.store.project_config(project) {
+            self.status = Some(e.to_string());
+            return;
+        }
+        if t.status == Some(Status::Working) {
+            self.mode = Mode::Confirm {
+                prompt: format!("Claude sta già lavorando su \"{}\". Rilanciarlo?", t.title),
+                target: t.path,
+                action: ConfirmAction::Relaunch,
+            };
+            return;
+        }
+        self.launch(&t.path);
+    }
+
+    fn launch(&mut self, task: &Path) {
+        self.status = Some(match self.launcher.launch(task) {
+            Ok(()) => "Claude avviato: il task passa in IN LAVORAZIONE".into(),
+            Err(e) => e,
+        });
     }
 
     /// Ricarica progetti, task e anteprima. Seleziona i path indicati se esistono ancora,
@@ -488,7 +589,8 @@ fn nearest(index: usize, len: usize) -> usize {
 mod tests {
     use super::*;
     use crate::testutil::{
-        app_with, fixture_root, press, type_text, write, FailingOpener, RecordingOpener,
+        app_with, app_with_launcher, configure_project, fixture_root, press, type_text, write,
+        FailingOpener, RecordingLauncher, RecordingOpener,
     };
     use ratatui::crossterm::event::{KeyCode::*, KeyModifiers};
     use std::fs;
@@ -907,7 +1009,8 @@ mod tests {
             app.mode,
             Mode::Confirm {
                 target: dir.path().join("Spesa"),
-                prompt: "Spostare \"Spesa\" e 1 task nel Cestino?".into()
+                prompt: "Spostare \"Spesa\" e 1 task nel Cestino?".into(),
+                action: ConfirmAction::Delete,
             }
         );
         press(&mut app, &[Char('n')]);
@@ -1299,5 +1402,107 @@ mod tests {
             fs::read_to_string(dir.path().join("General/a.md")).unwrap(),
             before
         );
+    }
+
+    // --- Agenti AI ---
+
+    #[test]
+    fn x_toggles_ai_tag_and_cursor_follows_task() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('x')]);
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("tags: [gatto, AI]\n"));
+        assert_eq!(
+            task_titles(&app),
+            vec!["rotto", "comprare le crocchette", "comprare un gatto"],
+            "in CODA AI, dopo i gruppi di priorità"
+        );
+        assert_eq!(app.tasks[app.task_sel].task.path, a);
+        press(&mut app, &[Char('x')]);
+        assert!(fs::read_to_string(&a).unwrap().contains("tags: [gatto]\n"));
+    }
+
+    #[test]
+    fn x_on_invalid_task_or_note_explains() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/NOTES/n.md"),
+            "---\ntitle: nota\n---\n",
+        );
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Char('x')]);
+        assert_eq!(app.status.as_deref(), Some(INVALID_YAML));
+        press(&mut app, &[Down, Char('x')]);
+        assert_eq!(app.status.as_deref(), Some(NOTE_NOT_TASK));
+    }
+
+    #[test]
+    fn shift_x_launches_agent_on_configured_ai_task() {
+        let dir = fixture_root();
+        configure_project(&dir.path().join("General"));
+        let launcher = RecordingLauncher::default();
+        let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
+        press(&mut app, &[Char('l'), Char('x'), Char('X')]);
+        assert_eq!(*launcher.0.borrow(), vec![dir.path().join("General/a.md")]);
+        assert!(
+            app.status.as_deref().unwrap().contains("Claude avviato"),
+            "{:?}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn shift_x_explains_why_it_cannot_start() {
+        let dir = fixture_root();
+        let launcher = RecordingLauncher::default();
+        let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
+        press(&mut app, &[Char('l'), Char('X')]);
+        assert!(
+            app.status.as_deref().unwrap().contains("Premi prima x"),
+            "{:?}",
+            app.status
+        );
+        press(&mut app, &[Char('x'), Char('X')]);
+        assert!(
+            app.status.as_deref().unwrap().contains(".project.yml"),
+            "{:?}",
+            app.status
+        );
+        press(&mut app, &[Down, Down, Char('X')]);
+        assert_eq!(app.tasks[app.task_sel].task.title, "comprare un gatto");
+        assert_eq!(app.status.as_deref(), Some("Il task è già completato"));
+        assert!(launcher.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn shift_x_on_working_task_asks_before_relaunching() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        configure_project(&dir.path().join("General"));
+        write(
+            &a,
+            "---\ntitle: comprare le crocchette\ncreated: 2026-01-01\ntags: [gatto, AI]\nstatus: working\n---\n",
+        );
+        let launcher = RecordingLauncher::default();
+        let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
+        press(&mut app, &[Char('l'), Down]);
+        assert_eq!(app.tasks[app.task_sel].task.path, a);
+        press(&mut app, &[Char('X')]);
+        assert_eq!(
+            app.mode,
+            Mode::Confirm {
+                target: a.clone(),
+                prompt: "Claude sta già lavorando su \"comprare le crocchette\". Rilanciarlo?"
+                    .into(),
+                action: ConfirmAction::Relaunch,
+            }
+        );
+        press(&mut app, &[Char('n')]);
+        assert!(launcher.0.borrow().is_empty());
+        press(&mut app, &[Char('X'), Char('y')]);
+        assert_eq!(*launcher.0.borrow(), vec![a]);
     }
 }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{App, Opener};
+use crate::app::{App, Launcher, Opener};
 use crate::store::Store;
 
 pub fn today() -> NaiveDate {
@@ -77,8 +77,32 @@ impl Opener for FailingOpener {
     }
 }
 
+/// Registra i task passati all'agente invece di lanciare processi.
+#[derive(Clone, Default)]
+pub struct RecordingLauncher(pub Rc<RefCell<Vec<PathBuf>>>);
+
+impl Launcher for RecordingLauncher {
+    fn launch(&self, task: &Path) -> Result<(), String> {
+        self.0.borrow_mut().push(task.to_path_buf());
+        Ok(())
+    }
+}
+
 pub fn app_with(root: &Path, opener: impl Opener + 'static) -> App {
-    App::new(test_store(root), Box::new(opener), today)
+    app_with_launcher(root, opener, RecordingLauncher::default())
+}
+
+pub fn app_with_launcher(
+    root: &Path,
+    opener: impl Opener + 'static,
+    launcher: impl Launcher + 'static,
+) -> App {
+    App::new(
+        test_store(root),
+        Box::new(opener),
+        Box::new(launcher),
+        today,
+    )
 }
 
 pub fn key(code: KeyCode) -> KeyEvent {

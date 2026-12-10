@@ -1,6 +1,7 @@
 use std::error::Error;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 
 use todos::agent;
-use todos::app::{App, Opener};
+use todos::app::{App, Launcher, Opener};
 use todos::store::Store;
 use todos::task::Status;
 use todos::ui;
@@ -36,6 +37,31 @@ impl Opener for SublimeOpener {
                 String::from_utf8_lossy(&output.stderr).trim()
             ))
         }
+    }
+}
+
+/// Lancia `todos agent-run <task>` staccato dalla TUI: continua anche se la TUI si chiude.
+struct AgentLauncher;
+
+impl Launcher for AgentLauncher {
+    fn launch(&self, task: &Path) -> Result<(), String> {
+        let exe =
+            std::env::current_exe().map_err(|e| format!("Impossibile avviare l'agente: {e}"))?;
+        let mut child = Command::new(exe)
+            .arg("agent-run")
+            .arg(task)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Gruppo di processi proprio: non riceve Ctrl-C né la chiusura del terminale.
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare l'agente: {e}"))?;
+        // Raccoglie l'uscita, così non restano processi zombie finché la TUI è aperta.
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
 }
 
@@ -110,7 +136,12 @@ fn main() -> ExitCode {
 
 fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
     let (tx, rx) = mpsc::channel();
-    let mut app = App::new(store, Box::new(SublimeOpener), today);
+    let mut app = App::new(
+        store,
+        Box::new(SublimeOpener),
+        Box::new(AgentLauncher),
+        today,
+    );
 
     // Il watcher non è essenziale: se non parte, l'app funziona lo stesso senza ricarica automatica.
     let fs_tx = tx.clone();

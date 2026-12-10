@@ -861,48 +861,51 @@ mod tests {
     }
 
     #[test]
-    fn required_tasks_are_nested_under_their_dependent() {
+    fn dependents_are_nested_under_their_requirements() {
         let dir = fixture_root();
         write(
             &dir.path().join("General/c.md"),
             "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends on: ['a.md', b]\n---\n",
         );
         let mut app = open_general(dir.path(), RecordingOpener::default());
+        // `b` è completato: resta in COMPLETATI con il dipendente aperto annidato sotto.
         assert_eq!(
             task_tree(&app),
             vec![
-                "accarezzare",
-                "  comprare le crocchette",
-                "  comprare un gatto",
-                "rotto"
+                "comprare le crocchette",
+                "  accarezzare",
+                "rotto",
+                "comprare un gatto",
+                "  accarezzare"
             ]
         );
         // I task annidati si selezionano e si spuntano come gli altri.
         press(&mut app, &[Down, Char(' ')]);
-        let a = dir.path().join("General/a.md");
-        assert!(fs::read_to_string(&a)
+        let c = dir.path().join("General/c.md");
+        assert!(fs::read_to_string(&c)
             .unwrap()
             .contains("completed: 2026-12-10"));
-        assert_eq!(app.selected_task().unwrap().path, a);
-        // Nascondendo i completati spariscono anche le righe annidate completate.
-        press(&mut app, &[Char(' '), Char('c')]);
-        assert_eq!(
-            task_tree(&app),
-            vec!["accarezzare", "  comprare le crocchette", "rotto"]
-        );
+        assert_eq!(app.selected_task().unwrap().path, c);
     }
 
     #[test]
-    fn hidden_parent_releases_its_open_requirements() {
+    fn hidden_requirement_releases_its_dependents() {
         let dir = fixture_root();
         write(
             &dir.path().join("General/d.md"),
-            "---\ntitle: fatto\ncompleted: 2026-01-09\ndepends_on: [a]\n---\n",
+            "---\ntitle: fatto\ncompleted: 2026-01-09\n---\n",
+        );
+        write(
+            &dir.path().join("General/e.md"),
+            "---\ntitle: dopo\ncreated: 2026-01-07\ndepends_on: [d]\n---\n",
         );
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        assert!(task_tree(&app).contains(&"  comprare le crocchette".to_string()));
+        assert!(task_tree(&app).contains(&"  dopo".to_string()));
         press(&mut app, &[Char('c')]);
-        assert_eq!(task_tree(&app), vec!["comprare le crocchette", "rotto"]);
+        assert_eq!(
+            task_tree(&app),
+            vec!["comprare le crocchette", "dopo", "rotto"]
+        );
     }
 
     #[test]

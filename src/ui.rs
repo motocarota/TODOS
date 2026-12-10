@@ -345,26 +345,23 @@ mod tests {
     }
 
     #[test]
-    fn required_tasks_are_indented_under_dependent_without_own_group() {
+    fn dependents_are_indented_under_requirement_even_when_completed() {
         let dir = fixture_root();
         write(
             &dir.path().join("General/c.md"),
-            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends_on: [a, b]\n---\n",
+            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends_on: [b]\n---\n",
         );
         let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         let order = [
             line_of(&s, "MEDIUM"),
-            line_of(&s, "> [ ] accarezzare"),
-            line_of(&s, "    [ ] comprare le crocchette  #gatto"),
-            line_of(&s, "    [x] comprare un gatto  #gatto"),
+            line_of(&s, "> [ ] comprare le crocchette  #gatto"),
             line_of(&s, "  [ ] ⚠ rotto"),
+            line_of(&s, "COMPLETATI"),
+            line_of(&s, "  [x] comprare un gatto  #gatto"),
+            line_of(&s, "    [ ] accarezzare"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(
-            !s.contains("COMPLETATI"),
-            "un completato annidato non apre il suo gruppo:\n{s}"
-        );
     }
 
     #[test]

@@ -13,8 +13,10 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 
+use todos::agent;
 use todos::app::{App, Opener};
 use todos::store::Store;
+use todos::task::Status;
 use todos::ui;
 
 struct SublimeOpener;
@@ -55,6 +57,30 @@ fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
+fn cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
+        return Some(PathBuf::from(dir).join("todos"));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/todos"))
+}
+
+/// `todos agent-run <file del task>`: esecuzione senza TUI, lanciata dal tasto `X`.
+fn agent_run(store: &Store, root: PathBuf, task: &Path) -> ExitCode {
+    let Some(cache) = cache_dir() else {
+        eprintln!("todos: variabile HOME non impostata");
+        return ExitCode::FAILURE;
+    };
+    let paths = agent::Paths { root, cache };
+    match agent::run(store, &paths, task, &agent::ProcessRunner, today()) {
+        Ok(Status::Review) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("todos agent-run: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let Some(root) = root_dir() else {
         eprintln!("todos: variabile HOME non impostata");
@@ -64,6 +90,14 @@ fn main() -> ExitCode {
     if let Err(e) = store.init() {
         eprintln!("todos: impossibile creare {}: {e}", root.display());
         return ExitCode::FAILURE;
+    }
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "agent-run") {
+        let Some(task) = args.get(2) else {
+            eprintln!("uso: todos agent-run <file del task>");
+            return ExitCode::FAILURE;
+        };
+        return agent_run(&store, root, Path::new(task));
     }
     match run(store, &root) {
         Ok(()) => ExitCode::SUCCESS,

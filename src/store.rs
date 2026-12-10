@@ -350,6 +350,11 @@ impl Store {
         Ok(cfg)
     }
 
+    /// Un singolo task letto dal disco (mai un errore: un file illeggibile è `invalid`).
+    pub fn task(&self, path: &Path) -> TaskEntry {
+        load_task(path)
+    }
+
     /// Contenuto grezzo del file, per l'anteprima. I byte non UTF-8 diventano `�`.
     pub fn read_task(&self, path: &Path) -> Result<String, StoreError> {
         let bytes = fs::read(path).map_err(io_err(path))?;

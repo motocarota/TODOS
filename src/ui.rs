@@ -23,10 +23,11 @@ use crate::store::TaskEntry;
 const FOCUS: Color = Color::Cyan;
 
 pub fn render(frame: &mut Frame, app: &App) {
+    let help = help_lines(app, frame.area().width);
     let [main, status_area, help_area] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(help.len()).unwrap_or(u16::MAX)),
     ])
     .areas(frame.area());
     let [top, preview_area] =
@@ -38,7 +39,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_tasks(frame, app, tasks_area);
     render_preview(frame, app, preview_area);
     frame.render_widget(Paragraph::new(status_line(app)), status_area);
-    frame.render_widget(Paragraph::new(help_line(app)), help_area);
+    frame.render_widget(Paragraph::new(help), help_area);
 }
 
 fn panel(title: String, focused: bool) -> Block<'static> {
@@ -210,8 +211,10 @@ fn status_line(app: &App) -> Line<'static> {
     match &app.mode {
         Mode::Input { kind, buffer } => {
             let label = match kind {
-                InputKind::Project => "Nuovo progetto",
-                InputKind::Task => "Nuovo task",
+                InputKind::Project => "Nuovo progetto".to_string(),
+                InputKind::Task => "Nuovo task".to_string(),
+                InputKind::Subtask { title, .. } => format!("Nuovo sottotask di \"{title}\""),
+                InputKind::Rename { .. } => "Rinomina".to_string(),
             };
             let mut text = format!("{label}: {buffer}█");
             if let Some(err) = &app.status {
@@ -226,7 +229,9 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-fn help_line(app: &App) -> Line<'static> {
+/// Scorciatoie del contesto attuale. Se non stanno in `width` colonne vanno a capo,
+/// spezzando solo tra una scorciatoia e l'altra.
+fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let completed = if app.hide_completed {
         "c mostra completati"
     } else {
@@ -239,13 +244,26 @@ fn help_line(app: &App) -> Line<'static> {
             format!("hjkl naviga  n nuovo progetto  d elimina  {completed}  q esci")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  {completed}  q esci"
+            "hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  d elimina  {completed}  q esci"
         ),
         (Mode::Normal, Focus::Preview) => {
-            "jk scorri  h indietro  ␣ completa  p priorità  ⏎ apri  d elimina  q esci".to_string()
+            "jk scorri  h indietro  ␣ completa  p priorità  r rinomina  ⏎ apri  d elimina  q esci".to_string()
         }
     };
-    Line::from(text).style(Style::new().fg(Color::DarkGray))
+    let mut lines: Vec<String> = Vec::new();
+    for item in text.split("  ") {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 2 + item.chars().count() <= usize::from(width) => {
+                line.push_str("  ");
+                line.push_str(item);
+            }
+            _ => lines.push(item.to_string()),
+        }
+    }
+    lines
+        .into_iter()
+        .map(|l| Line::from(l).style(Style::new().fg(Color::DarkGray)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -465,6 +483,10 @@ mod tests {
         let s = screen(&app);
         assert!(s.contains("␣ completa"), "{s}");
         assert!(s.contains("c nascondi completati"), "{s}");
+        assert!(
+            s.contains("q esci"),
+            "la riga di aiuto va a capo invece di tagliarsi: {s}"
+        );
         press(&mut app, &[Char('c')]);
         assert!(screen(&app).contains("c mostra completati"));
         press(&mut app, &[Char('l')]);
@@ -482,6 +504,32 @@ mod tests {
         assert!(screen(&app).contains("Spostare \"comprare le crocchette\" nel Cestino? (y/n)"));
         press(&mut app, &[Char('n')]);
         assert!(screen(&app).contains("Annullato"));
+    }
+
+    #[test]
+    fn subtask_prompt_names_parent_and_help_lists_shift_n() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l')]);
+        assert!(screen(&app).contains("N sottotask"));
+        press(&mut app, &[Char('N')]);
+        type_text(&mut app, "sf");
+        let s = screen(&app);
+        assert!(
+            s.contains("Nuovo sottotask di \"comprare le crocchette\": sf█"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn rename_prompt_and_help_list_r() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l')]);
+        assert!(screen(&app).contains("r rinomina"));
+        press(&mut app, &[Char('r')]);
+        let s = screen(&app);
+        assert!(s.contains("Rinomina: comprare le crocchette█"), "{s}");
     }
 
     #[test]

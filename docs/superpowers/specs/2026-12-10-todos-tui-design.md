@@ -76,6 +76,9 @@ di chiusura. Altrimenti l'intero file è corpo.
 - **Priorità (tasto `p`):** sostituisce solo la riga `priority:` con `priority: high|medium|low`
   (in minuscolo), oppure la aggiunge prima del `---` di chiusura. Valgono le stesse regole della spunta.
   I task creati dall'app non hanno la riga `priority:`, perché il campo è implicito.
+- **Rinomina (tasto `r`):** sostituisce solo la riga `title:` (con gli apici se servono), oppure la
+  aggiunge. Valgono le stesse regole della spunta. Il nome del file non cambia, così i `depends_on`
+  che lo citano restano validi.
 - **Spunta come completato:** imposta `completed: <oggi>`. **Rimuovi la spunta:** imposta `completed:`.
 - Si modifica solo la riga `completed:` del frontmatter. Se manca, viene aggiunta prima
   del `---` di chiusura. Se il frontmatter non esiste, viene aggiunto in testa al file
@@ -118,7 +121,7 @@ riga di aiuto con i tasti del pannello attivo.
 │...                                                      │
 └─────────────────────────────────────────────────────────┘
  riga di stato
- hjkl naviga  ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  c nascondi completati  q esci
+ hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  d elimina  c nascondi completati  q esci
 ```
 
 ### Focus e navigazione
@@ -161,15 +164,23 @@ Il titolo del pannello è il nome del progetto selezionato.
   il primo nell'ordine normale diventa radice. L'albero si calcola sui task visibili: con `c`, un
   requisito completato nascosto libera i suoi dipendenti, che tornano nel loro gruppo. Le righe
   annidate si selezionano e accettano tutti i tasti; la spunta non è mai bloccata dai requisiti.
-  `depends_on` si modifica solo a mano; i conteggi dei progetti non cambiano.
+  L'app scrive `depends_on` solo nei sottotask creati con `N`; per il resto si modifica a mano.
+  I conteggi dei progetti non cambiano.
 - Spostando la selezione, l'Anteprima mostra subito il file del task evidenziato.
 - `spazio` alterna lo stato completato (scrittura chirurgica). Il cursore resta sulla stessa riga.
 - `p` cambia la priorità a rotazione: MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task nel
   nuovo gruppo. È disabilitato sui task con `⚠`.
+- `r` apre l'input inline `Rinomina:` già riempito con il titolo attuale. `⏎` salva e la selezione
+  resta sul task; un titolo vuoto viene rifiutato e l'input resta aperto. `esc` annulla. È
+  disabilitato sui task con `⚠`.
 - `⏎` esegue `open -a "Sublime Text" <path>`. La TUI resta attiva. Se il comando fallisce,
   compare un errore nella riga di stato.
 - `n` apre l'input inline "Nuovo task:". `⏎` crea il file e si resta nella lista, con la
   selezione sul nuovo task. `esc` annulla.
+- `N` (shift-n) apre l'input inline `Nuovo sottotask di "<titolo>":` e crea un sottotask del task
+  selezionato: un nuovo task come con `n`, con in più `depends_on: ['<file del genitore>']`
+  (sempre tra apici singoli). Compare annidato sotto il genitore, con la selezione su di lui
+  (sulla prima occorrenza, se il genitore compare più volte). Funziona anche sui task con `⚠`.
 - `d` chiede `Spostare "<titolo>" nel Cestino? y/n`.
 
 ### Pannello Anteprima
@@ -177,7 +188,7 @@ Il titolo del pannello è il nome del progetto selezionato.
 - Il titolo è il nome del file. Il contenuto è il file grezzo, frontmatter incluso, con a capo
   automatico. I byte non UTF-8 compaiono come `�`.
 - Lo scroll riparte da zero quando cambia il task selezionato.
-- `spazio`, `p`, `⏎`, `n` e `d` agiscono sul task mostrato, come nel pannello Task. Dopo la spunta
+- `spazio`, `p`, `r`, `⏎`, `n`, `N` e `d` agiscono sul task mostrato, come nel pannello Task. Dopo la spunta
   la selezione resta su quel task, invece che sulla stessa riga.
 - Se non c'è nessun task il pannello mostra "Nessun task selezionato". Se il task mostrato sparisce
   e il progetto non ha più task, il focus torna al pannello Task.

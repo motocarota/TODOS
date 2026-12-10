@@ -208,24 +208,30 @@ fn string_list(v: &Value) -> Vec<String> {
 }
 
 /// Contenuto di un task appena creato: solo frontmatter, nessun corpo.
-pub fn render_new(title: &str, created: NaiveDate) -> String {
-    render_frontmatter(title, created, None, "\n")
+/// Un sottotask ha in più `depends_on` con il nome del file del task genitore.
+pub fn render_new(title: &str, created: NaiveDate, parent: Option<&str>) -> String {
+    render_frontmatter(title, created, None, parent, "\n")
 }
 
 fn render_frontmatter(
     title: &str,
     created: NaiveDate,
     completed: Option<NaiveDate>,
+    parent: Option<&str>,
     eol: &str,
 ) -> String {
-    let lines = [
+    let mut lines = vec![
         "---".to_string(),
         format!("title: {}", yaml_scalar(title)),
         format!("created: {}", created.format("%Y-%m-%d")),
         completed_line(completed),
         "tags: []".to_string(),
-        "---".to_string(),
     ];
+    if let Some(parent) = parent {
+        // Sempre tra apici singoli: valido in YAML qualunque sia il nome del file.
+        lines.push(format!("depends_on: ['{}']", parent.replace('\'', "''")));
+    }
+    lines.push("---".to_string());
     let mut out = lines.join(eol);
     out.push_str(eol);
     out
@@ -284,6 +290,24 @@ pub fn set_priority(
     )
 }
 
+/// Imposta `title:` modificando solo quella riga (stesse regole di `set_completed`).
+pub fn set_title(
+    content: &str,
+    title: &str,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let line = format!("title: {}", yaml_scalar(title));
+    set_field(
+        content,
+        "title",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.title.as_deref() == Some(title),
+    )
+}
+
 /// Sostituisce (o aggiunge prima del `---` di chiusura) la riga `<key>:` con `line`.
 /// Se il file non ha frontmatter, ne aggiunge uno di default prima di farlo.
 /// `check` verifica che il risultato si rilegga con lo stato voluto: altrimenti `UnsafeEdit`.
@@ -308,6 +332,7 @@ fn set_field(
             out.push_str(&render_frontmatter(
                 fallback_title,
                 fallback_created,
+                None,
                 None,
                 "\n",
             ));
@@ -445,7 +470,7 @@ mod tests {
     #[test]
     fn render_new_has_expected_layout() {
         assert_eq!(
-            render_new("Torta margherita", d(2026, 12, 10)),
+            render_new("Torta margherita", d(2026, 12, 10), None),
             "---\ntitle: Torta margherita\ncreated: 2026-12-10\ncompleted:\ntags: []\n---\n"
         );
     }
@@ -460,10 +485,26 @@ mod tests {
             "- trattino",
             "yes",
         ] {
-            let m = valid(&render_new(title, d(2026, 12, 10)));
+            let m = valid(&render_new(title, d(2026, 12, 10), None));
             assert_eq!(m.title.as_deref(), Some(title), "titolo {title:?}");
             assert_eq!(m.created, Some(d(2026, 12, 10)));
             assert!(!m.completed);
+        }
+    }
+
+    #[test]
+    fn render_new_subtask_depends_on_parent_file() {
+        assert_eq!(
+            render_new("Sfamare gatto", d(2026, 12, 10), Some("comprare-gatto.md")),
+            "---\ntitle: Sfamare gatto\ncreated: 2026-12-10\ncompleted:\ntags: []\ndepends_on: ['comprare-gatto.md']\n---\n"
+        );
+        for parent in ["l'apice.md", "a, b.md", "[x] #1.md", "yes.md"] {
+            let m = valid(&render_new("figlio", d(2026, 12, 10), Some(parent)));
+            assert_eq!(
+                m.depends_on,
+                vec![parent.to_string()],
+                "genitore {parent:?}"
+            );
         }
     }
 
@@ -648,6 +689,44 @@ mod tests {
             "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted:\ntags: []\npriority: high\n---\nsolo corpo\n"
         );
         assert!(!valid(&done).completed);
+    }
+
+    #[test]
+    fn set_title_only_touches_title_line_and_quotes_when_needed() {
+        let original = "---\ntitle: x\ncreated: 2026-01-01\n---\ncorpo\n";
+        let done = set_title(original, "nuovo: titolo", "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            done,
+            "---\ntitle: 'nuovo: titolo'\ncreated: 2026-01-01\n---\ncorpo\n"
+        );
+        assert_eq!(valid(&done).title.as_deref(), Some("nuovo: titolo"));
+    }
+
+    #[test]
+    fn set_title_adds_frontmatter_when_missing() {
+        let done = set_title("solo corpo\n", "nuovo", "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            done,
+            "---\ntitle: nuovo\ncreated: 2026-01-01\ncompleted:\ntags: []\n---\nsolo corpo\n"
+        );
+    }
+
+    #[test]
+    fn set_title_refuses_invalid_yaml_and_multiline_titles() {
+        assert_eq!(
+            set_title("---\ntitle: [x\n---\n", "y", "f", d(2026, 1, 1)),
+            Err(EditError::InvalidFrontmatter)
+        );
+        // Titolo su più righe: sostituire solo la prima lascerebbe il resto appeso.
+        assert_eq!(
+            set_title(
+                "---\ntitle: >\n  lungo\n  titolo\n---\n",
+                "y",
+                "f",
+                d(2026, 1, 1)
+            ),
+            Err(EditError::UnsafeEdit)
+        );
     }
 
     #[test]

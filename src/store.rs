@@ -125,16 +125,19 @@ impl Store {
     }
 
     /// Crea `<progetto>/<slug>.md` (o `-2`, `-3`, … se esiste già) con il frontmatter iniziale.
+    /// Con `parent`, il nuovo task è un sottotask: `depends_on` contiene il nome del file genitore.
     pub fn create_task(
         &self,
         project: &Path,
         title: &str,
         today: NaiveDate,
+        parent: Option<&Path>,
     ) -> Result<PathBuf, StoreError> {
         let title = title.trim();
         let slug = task::slugify(title)
             .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
-        let content = task::render_new(title, today);
+        let parent_name = parent.map(file_name);
+        let content = task::render_new(title, today, parent_name.as_deref());
         let mut n: u32 = 1;
         loop {
             let name = if n == 1 {
@@ -186,6 +189,21 @@ impl Store {
             &file_stem(path),
             file_date(meta.as_ref()),
         )?;
+        write_atomic(path, &updated)
+    }
+
+    /// Cambia il titolo modificando solo la riga `title:`, con scrittura atomica.
+    /// Il nome del file resta lo stesso, così i `depends_on` che lo citano restano validi.
+    pub fn set_title(&self, path: &Path, title: &str) -> Result<(), StoreError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StoreError::InvalidName(
+                "Il titolo non può essere vuoto".into(),
+            ));
+        }
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        let meta = fs::metadata(path).ok();
+        let updated = task::set_title(&content, title, &file_stem(path), file_date(meta.as_ref()))?;
         write_atomic(path, &updated)
     }
 
@@ -460,18 +478,34 @@ mod tests {
     }
 
     #[test]
+    fn create_subtask_depends_on_parent() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let general = dir.path().join("General");
+        let parent = general.join("b.md");
+        let child = store
+            .create_task(&general, "Sfamare gatto", today(), Some(&parent))
+            .unwrap();
+        let text = std::fs::read_to_string(&child).unwrap();
+        assert!(text.contains("depends_on: ['b.md']\n"), "{text}");
+        let tasks = store.tasks(&general).unwrap();
+        let entry = tasks.iter().find(|t| t.path == child).unwrap();
+        assert_eq!(entry.depends_on, vec![parent]);
+    }
+
+    #[test]
     fn create_task_uses_slug_and_avoids_collisions() {
         let dir = fixture_root();
         let store = test_store(dir.path());
         let general = dir.path().join("General");
         let first = store
-            .create_task(&general, " Torta Margherita ", today())
+            .create_task(&general, " Torta Margherita ", today(), None)
             .unwrap();
         let second = store
-            .create_task(&general, "torta margherita!", today())
+            .create_task(&general, "torta margherita!", today(), None)
             .unwrap();
         let third = store
-            .create_task(&general, "Torta margherita", today())
+            .create_task(&general, "Torta margherita", today(), None)
             .unwrap();
         assert_eq!(first, general.join("torta-margherita.md"));
         assert_eq!(second, general.join("torta-margherita-2.md"));
@@ -486,7 +520,7 @@ mod tests {
         assert_eq!(task.created, today());
         assert!(!task.completed);
         assert!(matches!(
-            store.create_task(&general, " !! ", today()),
+            store.create_task(&general, " !! ", today(), None),
             Err(StoreError::InvalidName(_))
         ));
     }
@@ -612,6 +646,26 @@ mod tests {
         assert_eq!(tasks[0].priority, task::Priority::High);
         assert_eq!(tasks[1].priority, task::Priority::Medium);
         assert_eq!(tasks[3].priority, task::Priority::Low);
+    }
+
+    #[test]
+    fn set_title_trims_validates_and_keeps_file_name() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        store.set_title(&a, "  sfamare il gatto  ").unwrap();
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("title: sfamare il gatto\n"));
+        assert!(matches!(
+            store.set_title(&a, "   "),
+            Err(StoreError::InvalidName(_))
+        ));
+        let rotto = dir.path().join("General/rotto.md");
+        assert!(matches!(
+            store.set_title(&rotto, "x"),
+            Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
+        ));
     }
 
     #[test]

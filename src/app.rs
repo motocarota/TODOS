@@ -24,10 +24,19 @@ pub enum Focus {
     Preview,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputKind {
     Project,
     Task,
+    /// Sottotask (`N`): il nuovo task dipende dal file `parent`, che ha titolo `title`.
+    Subtask {
+        parent: PathBuf,
+        title: String,
+    },
+    /// Rinomina (`r`) il task nel file `path`: cambia solo `title:`, non il nome del file.
+    Rename {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +154,18 @@ impl App {
                     buffer: String::new(),
                 };
             }
+            (Focus::Tasks | Focus::Preview, Char('N')) => {
+                if let Some(t) = self.selected_task() {
+                    self.mode = Mode::Input {
+                        kind: InputKind::Subtask {
+                            parent: t.path.clone(),
+                            title: t.title.clone(),
+                        },
+                        buffer: String::new(),
+                    };
+                }
+            }
+            (Focus::Tasks | Focus::Preview, Char('r')) => self.start_rename(),
             (_, Char('d')) => self.ask_delete(),
 
             (Focus::Projects, Up | Char('k')) => self.move_project(-1),
@@ -191,15 +212,25 @@ impl App {
 
     /// Crea il progetto o il task. In caso di errore l'input resta aperto con il testo digitato.
     fn submit(&mut self, kind: InputKind, buffer: String) {
-        let result = match kind {
+        let result = match &kind {
             InputKind::Project => self.store.create_project(&buffer).map(|p| (Some(p), None)),
-            InputKind::Task => {
+            InputKind::Task | InputKind::Subtask { .. } => {
                 let Some(project) = self.selected_project().map(|p| p.path.clone()) else {
                     return;
                 };
+                let parent = match &kind {
+                    InputKind::Subtask { parent, .. } => Some(parent.as_path()),
+                    _ => None,
+                };
                 self.store
-                    .create_task(&project, &buffer, (self.clock)())
+                    .create_task(&project, &buffer, (self.clock)(), parent)
                     .map(|t| (Some(project), Some(t)))
+            }
+            InputKind::Rename { path } => {
+                let project = self.selected_project().map(|p| p.path.clone());
+                self.store
+                    .set_title(path, &buffer)
+                    .map(|()| (project, Some(path.clone())))
             }
         };
         match result {
@@ -223,6 +254,23 @@ impl App {
             }
             Err(e) => self.status = Some(e.to_string()),
         }
+    }
+
+    /// Apre l'input già riempito con il titolo attuale.
+    fn start_rename(&mut self) {
+        let Some(t) = self.selected_task() else {
+            return;
+        };
+        if t.invalid {
+            self.status = Some(INVALID_YAML.into());
+            return;
+        }
+        self.mode = Mode::Input {
+            kind: InputKind::Rename {
+                path: t.path.clone(),
+            },
+            buffer: t.title.clone(),
+        };
     }
 
     fn ask_delete(&mut self) {
@@ -886,6 +934,111 @@ mod tests {
             .unwrap()
             .contains("completed: 2026-12-10"));
         assert_eq!(app.selected_task().unwrap().path, c);
+    }
+
+    #[test]
+    fn shift_n_creates_subtask_of_selected_task() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        let parent = dir.path().join("General/a.md");
+        press(&mut app, &[Char('N')]);
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Subtask {
+                    parent: parent.clone(),
+                    title: "comprare le crocchette".into()
+                },
+                buffer: String::new()
+            }
+        );
+        type_text(&mut app, "Sfamare");
+        press(&mut app, &[Enter]);
+        let child = dir.path().join("General/sfamare.md");
+        assert!(fs::read_to_string(&child)
+            .unwrap()
+            .contains("depends_on: ['a.md']\n"));
+        assert_eq!(
+            task_tree(&app),
+            vec![
+                "comprare le crocchette",
+                "  Sfamare",
+                "rotto",
+                "comprare un gatto"
+            ]
+        );
+        assert_eq!(app.selected_task().unwrap().path, child);
+        assert_eq!(app.focus, Focus::Tasks);
+    }
+
+    #[test]
+    fn shift_n_works_from_preview_but_not_from_projects() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('N')]);
+        assert_eq!(app.mode, Mode::Normal);
+        press(&mut app, &[Char('l'), Char('l'), Char('N')]);
+        assert!(matches!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Subtask { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn r_renames_selected_task_keeping_file_and_cursor() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        let a = dir.path().join("General/a.md");
+        press(&mut app, &[Char('r')]);
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Rename { path: a.clone() },
+                buffer: "comprare le crocchette".into()
+            }
+        );
+        press(&mut app, &[Backspace; 13]);
+        type_text(&mut app, "il gatto");
+        press(&mut app, &[Enter]);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("title: comprare il gatto\n"));
+        assert_eq!(app.selected_task().unwrap().path, a);
+        assert_eq!(app.selected_task().unwrap().title, "comprare il gatto");
+    }
+
+    #[test]
+    fn r_with_empty_title_keeps_input_open() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('r')]);
+        press(&mut app, &[Backspace; 30]);
+        press(&mut app, &[Enter]);
+        assert!(matches!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Rename { .. },
+                ..
+            }
+        ));
+        assert!(app.status.is_some());
+        press(&mut app, &[Esc]);
+        assert_eq!(app.selected_task().unwrap().title, "comprare le crocchette");
+    }
+
+    #[test]
+    fn r_on_invalid_task_explains_and_in_projects_does_nothing() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('r')]);
+        assert_eq!(app.mode, Mode::Normal);
+        press(&mut app, &[Char('l'), Down, Char('r')]);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
     }
 
     #[test]

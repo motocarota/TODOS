@@ -1,0 +1,136 @@
+# TODOS
+
+A terminal app for managing to-do lists across several projects on macOS.
+
+Tasks are plain markdown files in `~/.TODOS`, one folder per project. You can edit them from
+the app or by hand (Finder, Sublime Text, the shell); the app picks up changes on disk
+immediately, without a restart. The interface labels are in Italian.
+
+## Requirements
+
+- macOS (deleted items go to the macOS Trash; tasks open in Sublime Text)
+- Rust toolchain (stable), installed via [rustup](https://rustup.rs)
+- Sublime Text, only for opening tasks with `⏎`
+
+## Install / deploy
+
+From the repository root:
+
+```sh
+cargo install --path .
+```
+
+This builds a release binary and copies it to `~/.cargo/bin/todos`. Make sure `~/.cargo/bin`
+is on your `PATH` (rustup adds it by default; otherwise run `. "$HOME/.cargo/env"`).
+
+To deploy a new version after pulling or changing the code, run the same command again: it
+replaces the installed binary. Quit and restart any running `todos` to use the new version.
+
+To run without installing, use `cargo run`. To run the tests, use `cargo test`.
+
+## Usage
+
+```sh
+todos
+```
+
+On first launch the app creates `~/.TODOS` and the default project `~/.TODOS/General`.
+To use a different folder, set `TODOS_DIR`:
+
+```sh
+TODOS_DIR=~/work-todos todos
+```
+
+### Layout
+
+```
+┌ Progetti ──────┐┌ General ──────────────────────────────┐
+│> General  2/3  ││  HIGH                                 │
+│  DNNR     5/13 ││> [ ] Torta margherita  #casa          │
+│                ││  MEDIUM                               │
+│                ││  [ ] Comprare gatto  #gatto           │
+│                ││    [ ] Sfamare gatto                  │
+└────────────────┘└───────────────────────────────────────┘
+┌ torta-margherita.md ────────────────────────────────────┐
+│---                                                      │
+│title: Torta margherita                                  │
+│...                                                      │
+└─────────────────────────────────────────────────────────┘
+ status line
+ key help for the focused panel
+```
+
+- **Progetti** (projects): each project with its `open/total` task count. `General` is always first.
+- **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`) with
+  completed ones at the bottom under `COMPLETATI`. Tags appear as `#tag`.
+- **Preview**: the raw content of the selected task file.
+
+### Keys
+
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l` / arrows | Move between panels (`h`/`l`) and within a list (`j`/`k`); scroll in the preview |
+| `esc` / `backspace` | Go back one panel |
+| `⏎` | On a project: open its tasks. On a task: open the file in Sublime Text |
+| `space` | Mark the task completed / not completed |
+| `p` | Cycle priority: MEDIUM → HIGH → LOW → MEDIUM |
+| `r` | Rename the selected task (changes `title:` only; the file name stays the same) |
+| `n` | New project (in the projects panel) or new task (elsewhere) |
+| `N` (shift-n) | New subtask of the selected task (tasks and preview panels) |
+| `d` | Move the project or task to the Trash (asks for `y` to confirm) |
+| `c` | Show / hide completed tasks (for this session only) |
+| `q` | Quit |
+
+Nothing is ever deleted permanently: `d` moves files and folders to the macOS Trash.
+
+## Task file format
+
+A project is any non-hidden folder directly inside `~/.TODOS`; a task is any non-hidden `.md`
+file directly inside a project folder.
+
+```markdown
+---
+title: accarezzare gatto
+created: 2026-12-10
+completed:
+tags: [gatto]
+priority: high
+depends_on: [comprare-gatto.md]
+---
+
+Free markdown body.
+```
+
+| Field | Value | If missing or empty |
+|---|---|---|
+| `title` | text | file name without `.md` |
+| `created` | date `YYYY-MM-DD` | file creation date |
+| `completed` | date `YYYY-MM-DD`, or empty | not completed (any non-empty value counts as completed) |
+| `tags` | list, or comma-separated text | no tags |
+| `priority` | `high` / `medium` / `low` | `medium` |
+| `depends_on` (or `depends on`) | file names of tasks in the same project; `.md` is optional | no dependencies |
+
+Other fields are allowed and kept untouched. A file without frontmatter is still a task; the
+defaults above apply. If the YAML is invalid, the task shows a `⚠` and can't be completed or
+re-prioritised from the app until you fix the file.
+
+When the app changes a task it rewrites only the `completed:` or `priority:` line and leaves
+every other byte of the file as it was.
+
+### Dependencies
+
+A task listed in another task's `depends_on` is its requirement. In the task list, the tasks
+that depend on a requirement are shown indented under it:
+
+```
+[ ] Comprare gatto
+    [ ] coccolare gatto
+    [ ] Sfamare gatto
+```
+
+- A task with two requirements appears under both.
+- Dependents stay under their requirement even when it is completed. If completed tasks are
+  hidden with `c`, they return to their own priority group.
+- Dependencies never block completing a task.
+- `N` creates a subtask: a new task with `depends_on: ['<selected task file>']`, shown
+  under the selected task. Otherwise `depends_on` is edited by hand.

@@ -4,7 +4,7 @@ A terminal app for managing to-do lists across several projects on macOS.
 
 Tasks are plain markdown files in `~/.TODOS`, one folder per project. You can edit them from
 the app or by hand (Finder, Sublime Text, the shell); the app picks up changes on disk
-immediately, without a restart. The interface labels are in Italian.
+immediately, without a restart.
 
 ## Requirements
 

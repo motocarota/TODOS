@@ -15,6 +15,10 @@ pub struct Meta {
     pub priority: Priority,
     /// Nomi dei file (nello stesso progetto) dei task richiesti, così come scritti nel file.
     pub depends_on: Vec<String>,
+    /// Stato di lavorazione AI (`status:`).
+    pub status: Option<Status>,
+    /// Branch git su cui lavora l'agente (`ai_branch:`), scritto da `todos agent-run`.
+    pub ai_branch: Option<String>,
 }
 
 /// Priorità di un task. Campo opzionale `priority:`; assente o sconosciuto = `Medium`.
@@ -62,6 +66,37 @@ impl Priority {
             Self::High => "high",
             Self::Medium => "medium",
             Self::Low => "low",
+        }
+    }
+}
+
+/// Stato di lavorazione da parte di un agente AI. Campo opzionale `status:`;
+/// assente, vuoto o sconosciuto = nessuno stato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Status {
+    /// Un agente ci sta lavorando.
+    Working,
+    /// L'agente ha finito: da testare e approvare.
+    Review,
+    /// L'agente si è fermato con un errore.
+    Failed,
+}
+
+impl Status {
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "working" => Some(Self::Working),
+            "review" => Some(Self::Review),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    fn as_yaml(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Review => "review",
+            Self::Failed => "failed",
         }
     }
 }
@@ -164,6 +199,11 @@ fn meta_from_mapping(map: &Mapping) -> Meta {
             .or_else(|| map.get("depends on"))
             .map(string_list)
             .unwrap_or_default(),
+        status: map
+            .get("status")
+            .and_then(scalar_to_string)
+            .and_then(|s| Status::parse(&s)),
+        ai_branch: map.get("ai_branch").and_then(scalar_to_string),
     }
 }
 
@@ -318,6 +358,80 @@ pub fn set_title(
     )
 }
 
+/// Imposta (`Some`) o svuota (`None`) `status:` modificando solo quella riga.
+pub fn set_status(
+    content: &str,
+    status: Option<Status>,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let line = match status {
+        Some(s) => format!("status: {}", s.as_yaml()),
+        None => "status:".to_string(),
+    };
+    set_field(
+        content,
+        "status",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.status == status,
+    )
+}
+
+/// Imposta `ai_branch:` (il branch git su cui lavora l'agente) modificando solo quella riga.
+pub fn set_ai_branch(
+    content: &str,
+    branch: &str,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let line = format!("ai_branch: {}", yaml_scalar(branch));
+    set_field(
+        content,
+        "ai_branch",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.ai_branch.as_deref() == Some(branch),
+    )
+}
+
+/// Riscrive `tags:` come lista su una riga. Una lista in stile blocco (più righe) non si può
+/// riscrivere toccando una riga sola: il controllo di rilettura la rifiuta con `UnsafeEdit`.
+pub fn set_tags(
+    content: &str,
+    tags: &[String],
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let items: Vec<String> = tags.iter().map(|t| flow_item(t)).collect();
+    let line = format!("tags: [{}]", items.join(", "));
+    set_field(
+        content,
+        "tags",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.tags == tags,
+    )
+}
+
+/// Elemento di una lista YAML su una riga: così com'è se fatto solo di lettere, cifre, `_` e `-`
+/// (e non inizia con `-` né è `null`), altrimenti tra apici singoli.
+fn flow_item(s: &str) -> String {
+    let plain = !s.is_empty()
+        && !s.starts_with('-')
+        && !s.eq_ignore_ascii_case("null")
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    if plain {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+}
+
 /// Sostituisce (o aggiunge prima del `---` di chiusura) la riga `<key>:` con `line`.
 /// Se il file non ha frontmatter, ne aggiunge uno di default prima di farlo.
 /// `check` verifica che il risultato si rilegga con lo stato voluto: altrimenti `UnsafeEdit`.
@@ -442,6 +556,8 @@ mod tests {
                 tags: vec!["dolci".into(), "sabato".into()],
                 priority: Priority::Medium,
                 depends_on: vec![],
+                status: None,
+                ai_branch: None,
             }
         );
     }
@@ -754,6 +870,86 @@ mod tests {
         assert_eq!(
             set_prio("---\ntitle: [x\n---\n", Priority::High),
             Err(EditError::InvalidFrontmatter)
+        );
+    }
+
+    #[test]
+    fn parses_status_and_ai_branch() {
+        let m = valid("---\nstatus: Working\nai_branch: ai/torta\n---\n");
+        assert_eq!(m.status, Some(Status::Working));
+        assert_eq!(m.ai_branch.as_deref(), Some("ai/torta"));
+        assert_eq!(
+            valid("---\nstatus: review\n---\n").status,
+            Some(Status::Review)
+        );
+        assert_eq!(
+            valid("---\nstatus: FAILED\n---\n").status,
+            Some(Status::Failed)
+        );
+        assert_eq!(valid("---\nstatus: boh\n---\n").status, None);
+        assert_eq!(valid("---\nstatus:\n---\n").status, None);
+        assert_eq!(valid("---\ntitle: x\n---\n").ai_branch, None);
+    }
+
+    #[test]
+    fn set_status_touches_only_its_line() {
+        let original = "---\ntitle: Torta\ncompleted:\ntags: [AI]\n---\n\ncorpo\n";
+        let working = set_status(original, Some(Status::Working), "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(
+            working,
+            "---\ntitle: Torta\ncompleted:\ntags: [AI]\nstatus: working\n---\n\ncorpo\n"
+        );
+        let review = set_status(&working, Some(Status::Review), "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(review, working.replace("status: working", "status: review"));
+        let cleared = set_status(&review, None, "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(cleared, working.replace("status: working", "status:"));
+        assert_eq!(
+            set_status("---\ntitle: [rotto\n---\n", None, "f", d(2026, 1, 1)),
+            Err(EditError::InvalidFrontmatter)
+        );
+    }
+
+    #[test]
+    fn set_ai_branch_adds_its_line() {
+        let out = set_ai_branch(
+            "---\ntitle: T\n---\ncorpo\n",
+            "ai/torta",
+            "f",
+            d(2026, 1, 1),
+        );
+        assert_eq!(
+            out.unwrap(),
+            "---\ntitle: T\nai_branch: ai/torta\n---\ncorpo\n"
+        );
+    }
+
+    #[test]
+    fn set_tags_rewrites_flow_list_and_quotes_odd_tags() {
+        let original = "---\ntitle: T\ntags: [gatto]\n---\ncorpo\n";
+        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        assert_eq!(
+            set_tags(original, &tags, "f", d(2026, 1, 1)).unwrap(),
+            "---\ntitle: T\ntags: [gatto, AI]\n---\ncorpo\n"
+        );
+        assert_eq!(
+            set_tags(original, &[], "f", d(2026, 1, 1)).unwrap(),
+            "---\ntitle: T\ntags: []\n---\ncorpo\n"
+        );
+        let odd: Vec<String> = ["a, b", "l'apice", "#x", "null", "2026", "città", "-x"]
+            .map(String::from)
+            .to_vec();
+        let out = set_tags(original, &odd, "f", d(2026, 1, 1)).unwrap();
+        assert_eq!(valid(&out).tags, odd, "{out}");
+        assert!(out.ends_with("---\ncorpo\n"));
+    }
+
+    #[test]
+    fn set_tags_refuses_block_style_list() {
+        let original = "---\ntitle: T\ntags:\n  - gatto\n---\n";
+        let tags = vec!["gatto".to_string(), "AI".to_string()];
+        assert_eq!(
+            set_tags(original, &tags, "f", d(2026, 1, 1)),
+            Err(EditError::UnsafeEdit)
         );
     }
 }

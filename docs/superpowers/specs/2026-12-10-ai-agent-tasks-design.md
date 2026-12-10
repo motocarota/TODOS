@@ -23,8 +23,9 @@ X  → spawn detached `todos agent-run <task>`
        ├─ status: working, ai_branch: ai/<slug>   (IN LAVORAZIONE)
        ├─ git worktree add ~/.cache/todos/worktrees/<progetto>/<slug> -b ai/<slug>  (riusa se esiste)
        ├─ claude -p <prompt> (cwd = worktree) > ~/.cache/todos/logs/<progetto>-<slug>.log
-       │    Claude: legge ~/.TODOS/AGENTS.md + il task, implementa, committa sul branch,
-       │    APPENDE il report al corpo del task (non tocca mai il frontmatter)
+       │    Claude: riceve AGENTS.md + il testo del task nel prompt, implementa, committa sul
+       │    branch; la sua risposta finale (il report) la aggiunge agent-run al task
+       │    (aggiornamento: Claude non ha accesso a ~/.TODOS, lock per un solo agente per task)
        └─ exit 0 → status: review (DA TESTARE)  |  exit ≠ 0 → status: failed
 space → completed: <data>  (approvazione umana, come oggi)
 ```

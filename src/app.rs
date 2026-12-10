@@ -21,6 +21,8 @@ pub trait Opener {
 /// Avvia un agente AI su un task. In produzione: `todos agent-run <task>` in background.
 pub trait Launcher {
     fn launch(&self, task: &Path) -> Result<(), String>;
+    /// Un agente sta lavorando su questo task adesso (anche se il file non dice ancora `working`).
+    fn is_running(&self, task: &Path) -> bool;
 }
 
 /// Cosa fa `y` nella conferma.
@@ -28,7 +30,8 @@ pub trait Launcher {
 pub enum ConfirmAction {
     /// Sposta `target` nel Cestino.
     Delete,
-    /// Rilancia l'agente su `target`, che risulta già in lavorazione.
+    /// Rilancia l'agente su `target`, che risulta in lavorazione ma senza agente attivo
+    /// (esecuzione interrotta).
     Relaunch,
 }
 
@@ -315,6 +318,9 @@ impl App {
                 }
                 Err(e) => self.status = Some(e.to_string()),
             },
+            ConfirmAction::Relaunch if self.launcher.is_running(target) => {
+                self.status = Some("Claude sta già lavorando su questo task".into());
+            }
             ConfirmAction::Relaunch => self.launch(target),
         }
     }
@@ -472,9 +478,16 @@ impl App {
             self.status = Some(e.to_string());
             return;
         }
+        if self.launcher.is_running(&t.path) {
+            self.status = Some(format!("Claude sta già lavorando su \"{}\"", t.title));
+            return;
+        }
         if t.status == Some(Status::Working) {
             self.mode = Mode::Confirm {
-                prompt: format!("Claude sta già lavorando su \"{}\". Rilanciarlo?", t.title),
+                prompt: format!(
+                    "\"{}\" risulta in lavorazione ma Claude non è attivo. Rilanciarlo?",
+                    t.title
+                ),
                 target: t.path,
                 action: ConfirmAction::Relaunch,
             };
@@ -1478,6 +1491,25 @@ mod tests {
     }
 
     #[test]
+    fn shift_x_twice_launches_only_one_agent() {
+        let dir = fixture_root();
+        configure_project(&dir.path().join("General"));
+        let launcher = RecordingLauncher::default();
+        let mut app = app_with_launcher(dir.path(), RecordingOpener::default(), launcher.clone());
+        press(&mut app, &[Char('l'), Char('x'), Char('X'), Char('X')]);
+        assert_eq!(launcher.0.borrow().len(), 1);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Claude sta già lavorando su \"comprare le crocchette\"")
+        );
+        assert_eq!(
+            app.mode,
+            Mode::Normal,
+            "nessuna conferma: non c'è niente da rilanciare"
+        );
+    }
+
+    #[test]
     fn shift_x_on_working_task_asks_before_relaunching() {
         let dir = fixture_root();
         let a = dir.path().join("General/a.md");
@@ -1495,7 +1527,7 @@ mod tests {
             app.mode,
             Mode::Confirm {
                 target: a.clone(),
-                prompt: "Claude sta già lavorando su \"comprare le crocchette\". Rilanciarlo?"
+                prompt: "\"comprare le crocchette\" risulta in lavorazione ma Claude non è attivo. Rilanciarlo?"
                     .into(),
                 action: ConfirmAction::Relaunch,
             }

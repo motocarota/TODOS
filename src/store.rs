@@ -355,6 +355,26 @@ impl Store {
         load_task(path)
     }
 
+    /// Aggiunge in fondo al corpo del task la sezione `## Report AI (<data>)` con `report`.
+    /// Il frontmatter non cambia.
+    pub fn append_report(
+        &self,
+        path: &Path,
+        today: NaiveDate,
+        report: &str,
+    ) -> Result<(), StoreError> {
+        let mut content = fs::read_to_string(path).map_err(io_err(path))?;
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&format!(
+            "\n## Report AI ({})\n\n{}\n",
+            today.format("%Y-%m-%d"),
+            report.trim()
+        ));
+        write_atomic(path, &content)
+    }
+
     /// Contenuto grezzo del file, per l'anteprima. I byte non UTF-8 diventano `�`.
     pub fn read_task(&self, path: &Path) -> Result<String, StoreError> {
         let bytes = fs::read(path).map_err(io_err(path))?;
@@ -1051,6 +1071,25 @@ mod tests {
             store.projects().unwrap().len(),
             2,
             ".repo e .project.yml sono nascosti"
+        );
+    }
+
+    #[test]
+    fn append_report_adds_dated_section_after_body() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        store.append_report(&a, today(), "Fatto.\n\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntitle: comprare le crocchette\ncreated: 2026-01-01\ncompleted:\ntags: [gatto]\n---\n\n## Report AI (2026-12-10)\n\nFatto.\n"
+        );
+        let latte = dir.path().join("Spesa/latte.md");
+        fs::write(&latte, "senza a capo").unwrap();
+        store.append_report(&latte, today(), "ok").unwrap();
+        assert_eq!(
+            fs::read_to_string(&latte).unwrap(),
+            "senza a capo\n\n## Report AI (2026-12-10)\n\nok\n"
         );
     }
 }

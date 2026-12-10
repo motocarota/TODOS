@@ -41,7 +41,7 @@ impl Opener for SublimeOpener {
 }
 
 /// Lancia `todos agent-run <task>` staccato dalla TUI: continua anche se la TUI si chiude.
-struct AgentLauncher;
+struct AgentLauncher(agent::Paths);
 
 impl Launcher for AgentLauncher {
     fn launch(&self, task: &Path) -> Result<(), String> {
@@ -63,6 +63,10 @@ impl Launcher for AgentLauncher {
         });
         Ok(())
     }
+
+    fn is_running(&self, task: &Path) -> bool {
+        agent::is_running(task, &self.0)
+    }
 }
 
 enum Event {
@@ -83,20 +87,28 @@ fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
-fn cache_dir() -> Option<PathBuf> {
+/// Worktree e log degli agenti: `$XDG_CACHE_HOME/todos`, `~/.cache/todos` o, senza HOME,
+/// la cartella temporanea.
+fn cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(dir).join("todos"));
+        return PathBuf::from(dir).join("todos");
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/todos"))
+    std::env::var_os("HOME").map_or_else(
+        || std::env::temp_dir().join("todos"),
+        |home| PathBuf::from(home).join(".cache/todos"),
+    )
+}
+
+fn agent_paths(root: &Path) -> agent::Paths {
+    agent::Paths {
+        root: root.to_path_buf(),
+        cache: cache_dir(),
+    }
 }
 
 /// `todos agent-run <file del task>`: esecuzione senza TUI, lanciata dal tasto `X`.
-fn agent_run(store: &Store, root: PathBuf, task: &Path) -> ExitCode {
-    let Some(cache) = cache_dir() else {
-        eprintln!("todos: variabile HOME non impostata");
-        return ExitCode::FAILURE;
-    };
-    let paths = agent::Paths { root, cache };
+fn agent_run(store: &Store, root: &Path, task: &Path) -> ExitCode {
+    let paths = agent_paths(root);
     match agent::run(store, &paths, task, &agent::ProcessRunner, today()) {
         Ok(Status::Review) => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
@@ -123,7 +135,7 @@ fn main() -> ExitCode {
             eprintln!("uso: todos agent-run <file del task>");
             return ExitCode::FAILURE;
         };
-        return agent_run(&store, root, Path::new(task));
+        return agent_run(&store, &root, Path::new(task));
     }
     match run(store, &root) {
         Ok(()) => ExitCode::SUCCESS,
@@ -139,7 +151,7 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
     let mut app = App::new(
         store,
         Box::new(SublimeOpener),
-        Box::new(AgentLauncher),
+        Box::new(AgentLauncher(agent_paths(root))),
         today,
     );
 

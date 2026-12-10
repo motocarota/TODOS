@@ -78,6 +78,7 @@ impl Opener for FailingOpener {
 }
 
 /// Registra i task passati all'agente invece di lanciare processi.
+/// Un task lanciato risulta in esecuzione da lì in poi.
 #[derive(Clone, Default)]
 pub struct RecordingLauncher(pub Rc<RefCell<Vec<PathBuf>>>);
 
@@ -85,6 +86,11 @@ impl Launcher for RecordingLauncher {
     fn launch(&self, task: &Path) -> Result<(), String> {
         self.0.borrow_mut().push(task.to_path_buf());
         Ok(())
+    }
+
+    /// Un task lanciato resta "in esecuzione", come un agente vero che tiene il lock.
+    fn is_running(&self, task: &Path) -> bool {
+        self.0.borrow().iter().any(|t| t == task)
     }
 }
 

@@ -192,17 +192,28 @@ on your `PATH`.
 3. Press `X` to start Claude. The task moves to `IN LAVORAZIONE` (`⟳`). The app runs
    `todos agent-run <task>` in the background, which keeps going if you quit the app.
    Claude works in `~/.cache/todos/worktrees/<project>/<task>` on branch `ai/<task>` and
-   commits there. It never merges or pushes.
-4. When Claude finishes, it appends a `## Report AI` section to the task (what it did, what is
-   missing, decisions taken) and the task moves to `DA TESTARE`. If the run fails, the task is
-   marked `✗`. The output is in `~/.cache/todos/logs/<project>-<task>.log`.
+   commits there. Only one agent runs on a task at a time: pressing `X` again while it runs
+   only shows a message.
+4. When Claude finishes, its final answer is appended to the task as a `## Report AI` section
+   (what it did, what is missing, decisions taken) and the task moves to `DA TESTARE`. If the
+   run fails, the task is marked `✗`. The log is in `~/.cache/todos/logs/<project>-<task>.log`.
 5. Review the branch, merge it yourself, then complete the task with `space`. To run Claude
-   again, press `X`.
+   again, press `X`. If a run was interrupted (for example by a reboot) the task stays in
+   `IN LAVORAZIONE`; `X` asks for `y` and starts it again.
+
+Claude only works on the task you started, and only inside its worktree:
+
+- `todos agent-run` accepts only a task file directly inside a project folder of `~/.TODOS`
+  (not a note, not a file elsewhere) that has the `AI` tag.
+- Claude gets the task's text in its prompt and has no access to `~/.TODOS`: it can't read or
+  change other tasks, notes or `.project.yml`. Only `todos` writes the task file.
+- It runs with `--permission-mode acceptEdits` in the worktree, without your user settings
+  (`--setting-sources project`: no global permissions, hooks or plugins) and without MCP
+  servers. It may only run `git add/commit/status/diff/log` plus your `allowed_tools`;
+  `git push/merge/rebase/checkout/switch/worktree/branch` are always denied.
 
 The instructions Claude follows are in `~/.TODOS/AGENTS.md`, created on the first run. Edit
-it to change how agents work; the app never overwrites it. Claude runs with
-`--permission-mode acceptEdits`: it can edit files in the worktree and the task file, and run
-only the git commands in its allow list plus your `allowed_tools`.
+it to change how agents work; the app never overwrites it.
 
 A task with `status: review` (set by hand) also shows under `DA TESTARE`, so the group works
 for human tasks too.

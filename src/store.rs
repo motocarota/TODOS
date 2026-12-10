@@ -187,6 +187,12 @@ impl Store {
         write_atomic(path, &updated)
     }
 
+    /// Contenuto grezzo del file, per l'anteprima. I byte non UTF-8 diventano `�`.
+    pub fn read_task(&self, path: &Path) -> Result<String, StoreError> {
+        let bytes = fs::read(path).map_err(io_err(path))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Sposta nel Cestino (in produzione) un task o un intero progetto.
     pub fn delete(&self, path: &Path) -> Result<(), StoreError> {
         (self.deleter)(path).map_err(StoreError::Trash)
@@ -286,6 +292,26 @@ mod tests {
 
     fn titles(tasks: &[TaskEntry]) -> Vec<&str> {
         tasks.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    #[test]
+    fn read_task_returns_raw_content_with_frontmatter() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = store.read_task(&dir.path().join("General/a.md")).unwrap();
+        assert!(a.starts_with("---\ntitle: comprare le crocchette\n"), "{a}");
+        assert!(store
+            .read_task(&dir.path().join("General/nope.md"))
+            .is_err());
+    }
+
+    #[test]
+    fn read_task_tolerates_invalid_utf8() {
+        let dir = fixture_root();
+        let path = dir.path().join("General/bin.md");
+        std::fs::write(&path, b"ok \xff fine").unwrap();
+        let text = test_store(dir.path()).read_task(&path).unwrap();
+        assert_eq!(text, "ok \u{FFFD} fine");
     }
 
     #[test]

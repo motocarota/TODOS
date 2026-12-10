@@ -15,10 +15,12 @@ pub trait Opener {
     fn open(&self, path: &Path) -> Result<(), String>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum View {
+/// Pannello che riceve i tasti. `l`/`→` va avanti (Progetti → Task → Anteprima), `h`/`←` torna indietro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
     Projects,
-    Tasks { project: PathBuf, name: String },
+    Tasks,
+    Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,12 +40,18 @@ pub struct App {
     store: Store,
     opener: Box<dyn Opener>,
     clock: fn() -> NaiveDate,
-    pub view: View,
+    pub focus: Focus,
     pub mode: Mode,
     pub projects: Vec<ProjectSummary>,
-    /// Task visibili del progetto aperto (già filtrati se `hide_completed`).
+    pub project_sel: usize,
+    /// Task visibili del progetto selezionato (già filtrati se `hide_completed`).
     pub tasks: Vec<TaskEntry>,
-    pub selected: usize,
+    pub task_sel: usize,
+    /// Contenuto grezzo del task selezionato; `None` se non c'è nessun task.
+    pub preview: Option<String>,
+    /// Prima riga visibile dell'anteprima. Torna a 0 quando cambia il task selezionato.
+    pub preview_scroll: u16,
+    preview_path: Option<PathBuf>,
     pub hide_completed: bool,
     pub status: Option<String>,
     pub should_quit: bool,
@@ -55,23 +63,37 @@ impl App {
             store,
             opener,
             clock,
-            view: View::Projects,
+            focus: Focus::Projects,
             mode: Mode::Normal,
             projects: Vec::new(),
+            project_sel: 0,
             tasks: Vec::new(),
-            selected: 0,
+            task_sel: 0,
+            preview: None,
+            preview_scroll: 0,
+            preview_path: None,
             hide_completed: false,
             status: None,
             should_quit: false,
         };
-        app.reload_keeping(None, 0);
+        app.reload();
         app
     }
 
-    /// Ricarica dal disco tenendo selezionato lo stesso elemento (per path). Non tocca `mode`.
+    /// Ricarica dal disco tenendo selezionati lo stesso progetto e lo stesso task (per path).
+    /// Non tocca `mode`.
     pub fn reload(&mut self) {
-        let path = self.selected_path();
-        self.reload_keeping(path, self.selected);
+        let project = self.selected_project().map(|p| p.path.clone());
+        let task = self.selected_task().map(|t| t.path.clone());
+        self.reload_keeping(project, task);
+    }
+
+    pub fn selected_project(&self) -> Option<&ProjectSummary> {
+        self.projects.get(self.project_sel)
+    }
+
+    pub fn selected_task(&self) -> Option<&TaskEntry> {
+        self.tasks.get(self.task_sel)
     }
 
     /// Testo incollato (bracketed paste): entra nel campo di input come testo, mai come tasti.
@@ -103,36 +125,48 @@ impl App {
     }
 
     fn handle_normal(&mut self, code: KeyCode) {
-        let in_tasks = matches!(self.view, View::Tasks { .. });
-        match code {
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.selected + 1 < self.len() {
-                    self.selected += 1;
-                }
+        use KeyCode::*;
+        match (self.focus, code) {
+            (_, Char('q')) => self.should_quit = true,
+            (_, Char('c')) => {
+                self.hide_completed = !self.hide_completed;
+                self.reload();
             }
-            KeyCode::Char('n') => {
-                let kind = if in_tasks {
-                    InputKind::Task
-                } else {
+            (focus, Char('n')) => {
+                let kind = if focus == Focus::Projects {
                     InputKind::Project
+                } else {
+                    InputKind::Task
                 };
                 self.mode = Mode::Input {
                     kind,
                     buffer: String::new(),
                 };
             }
-            KeyCode::Char('d') => self.ask_delete(),
-            KeyCode::Enter if in_tasks => self.open_selected_task(),
-            KeyCode::Enter => self.enter_selected_project(),
-            KeyCode::Char(' ') if in_tasks => self.toggle_selected(),
-            KeyCode::Char('p') if in_tasks => self.cycle_priority(),
-            KeyCode::Char('h') if in_tasks => {
-                self.hide_completed = !self.hide_completed;
-                self.reload();
+            (_, Char('d')) => self.ask_delete(),
+
+            (Focus::Projects, Up | Char('k')) => self.move_project(-1),
+            (Focus::Projects, Down | Char('j')) => self.move_project(1),
+            (Focus::Projects, Right | Char('l') | Enter) => self.focus = Focus::Tasks,
+
+            (Focus::Tasks, Up | Char('k')) => self.move_task(-1),
+            (Focus::Tasks, Down | Char('j')) => self.move_task(1),
+            (Focus::Tasks, Right | Char('l')) if self.selected_task().is_some() => {
+                self.focus = Focus::Preview
             }
-            KeyCode::Esc | KeyCode::Backspace if in_tasks => self.back_to_projects(),
+            (Focus::Tasks, Left | Char('h') | Esc | Backspace) => self.focus = Focus::Projects,
+
+            (Focus::Preview, Up | Char('k')) => {
+                self.preview_scroll = self.preview_scroll.saturating_sub(1)
+            }
+            (Focus::Preview, Down | Char('j')) => {
+                self.preview_scroll = self.preview_scroll.saturating_add(1).min(self.max_scroll())
+            }
+            (Focus::Preview, Left | Char('h') | Esc | Backspace) => self.focus = Focus::Tasks,
+
+            (Focus::Tasks | Focus::Preview, Enter) => self.open_selected_task(),
+            (Focus::Tasks | Focus::Preview, Char(' ')) => self.toggle_selected(),
+            (Focus::Tasks | Focus::Preview, Char('p')) => self.cycle_priority(),
             _ => {}
         }
     }
@@ -155,15 +189,19 @@ impl App {
 
     /// Crea il progetto o il task. In caso di errore l'input resta aperto con il testo digitato.
     fn submit(&mut self, kind: InputKind, buffer: String) {
-        let result = match (kind, &self.view) {
-            (InputKind::Project, _) => self.store.create_project(&buffer),
-            (InputKind::Task, View::Tasks { project, .. }) => {
-                self.store.create_task(project, &buffer, (self.clock)())
+        let result = match kind {
+            InputKind::Project => self.store.create_project(&buffer).map(|p| (Some(p), None)),
+            InputKind::Task => {
+                let Some(project) = self.selected_project().map(|p| p.path.clone()) else {
+                    return;
+                };
+                self.store
+                    .create_task(&project, &buffer, (self.clock)())
+                    .map(|t| (Some(project), Some(t)))
             }
-            (InputKind::Task, View::Projects) => return,
         };
         match result {
-            Ok(path) => self.reload_keeping(Some(path), self.selected),
+            Ok((project, task)) => self.reload_keeping(project, task),
             Err(e) => {
                 self.status = Some(e.to_string());
                 self.mode = Mode::Input { kind, buffer };
@@ -179,21 +217,21 @@ impl App {
         match self.store.delete(target) {
             Ok(()) => {
                 self.status = Some("Spostato nel Cestino".into());
-                self.reload_keeping(None, self.selected);
+                self.reload();
             }
             Err(e) => self.status = Some(e.to_string()),
         }
     }
 
     fn ask_delete(&mut self) {
-        let request = match &self.view {
-            View::Projects => self.projects.get(self.selected).map(|p| {
+        let request = match self.focus {
+            Focus::Projects => self.selected_project().map(|p| {
                 (
                     p.path.clone(),
                     format!("Spostare \"{}\" e {} task nel Cestino?", p.name, p.total),
                 )
             }),
-            View::Tasks { .. } => self.tasks.get(self.selected).map(|t| {
+            Focus::Tasks | Focus::Preview => self.selected_task().map(|t| {
                 (
                     t.path.clone(),
                     format!("Spostare \"{}\" nel Cestino?", t.title),
@@ -205,26 +243,21 @@ impl App {
         }
     }
 
-    fn enter_selected_project(&mut self) {
-        let Some(p) = self.projects.get(self.selected) else {
-            return;
-        };
-        self.view = View::Tasks {
-            project: p.path.clone(),
-            name: p.name.clone(),
-        };
-        self.tasks.clear();
-        self.reload_keeping(None, 0);
-    }
-
-    fn back_to_projects(&mut self) {
-        if let View::Tasks { project, .. } = std::mem::replace(&mut self.view, View::Projects) {
-            self.reload_keeping(Some(project), 0);
+    fn move_project(&mut self, delta: isize) {
+        let next = step(self.project_sel, delta, self.projects.len());
+        if next != self.project_sel {
+            self.project_sel = next;
+            self.load_tasks(None, 0);
         }
     }
 
+    fn move_task(&mut self, delta: isize) {
+        self.task_sel = step(self.task_sel, delta, self.tasks.len());
+        self.load_preview();
+    }
+
     fn open_selected_task(&mut self) {
-        let Some(t) = self.tasks.get(self.selected) else {
+        let Some(t) = self.selected_task() else {
             return;
         };
         if let Err(e) = self.opener.open(&t.path) {
@@ -232,9 +265,10 @@ impl App {
         }
     }
 
-    /// Dopo la spunta il cursore resta sulla stessa riga, così si possono spuntare più task di fila.
+    /// Dall'elenco task il cursore resta sulla stessa riga, così si possono spuntare più task di fila.
+    /// Dall'anteprima invece segue il task, perché si sta leggendo proprio quel file.
     fn toggle_selected(&mut self) {
-        let Some(t) = self.tasks.get(self.selected) else {
+        let Some(t) = self.selected_task() else {
             return;
         };
         if t.invalid {
@@ -243,14 +277,18 @@ impl App {
         }
         let (path, done) = (t.path.clone(), !t.completed);
         match self.store.set_completed(&path, done, (self.clock)()) {
-            Ok(()) => self.reload_keeping(None, self.selected),
+            Ok(()) if self.focus == Focus::Preview => self.reload(),
+            Ok(()) => {
+                let project = self.selected_project().map(|p| p.path.clone());
+                self.reload_keeping(project, None);
+            }
             Err(e) => self.status = Some(e.to_string()),
         }
     }
 
     /// MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task, così si può premere `p` più volte di fila.
     fn cycle_priority(&mut self) {
-        let Some(t) = self.tasks.get(self.selected) else {
+        let Some(t) = self.selected_task() else {
             return;
         };
         if t.invalid {
@@ -259,61 +297,93 @@ impl App {
         }
         let (path, next) = (t.path.clone(), t.priority.next());
         match self.store.set_priority(&path, next) {
-            Ok(()) => self.reload_keeping(Some(path), self.selected),
+            Ok(()) => self.reload(),
             Err(e) => self.status = Some(e.to_string()),
         }
     }
 
-    fn len(&self) -> usize {
-        match self.view {
-            View::Projects => self.projects.len(),
-            View::Tasks { .. } => self.tasks.len(),
-        }
-    }
-
-    fn selected_path(&self) -> Option<PathBuf> {
-        match self.view {
-            View::Projects => self.projects.get(self.selected).map(|p| p.path.clone()),
-            View::Tasks { .. } => self.tasks.get(self.selected).map(|t| t.path.clone()),
-        }
-    }
-
-    /// Ricarica la vista corrente. Seleziona `path` se esiste ancora, altrimenti l'indice più vicino a `index`.
-    fn reload_keeping(&mut self, path: Option<PathBuf>, index: usize) {
-        if let View::Tasks { project, .. } = &self.view {
-            if !project.is_dir() {
-                let project = project.clone();
-                self.view = View::Projects;
-                self.reload_keeping(Some(project), 0);
+    /// Ricarica progetti, task e anteprima. Seleziona i path indicati se esistono ancora,
+    /// altrimenti l'indice più vicino a quello attuale.
+    fn reload_keeping(&mut self, project: Option<PathBuf>, task: Option<PathBuf>) {
+        match self.store.projects() {
+            Ok(p) => self.projects = p,
+            Err(e) => {
+                self.status = Some(e.to_string());
                 return;
             }
         }
-        let loaded = match &self.view {
-            View::Projects => self.store.projects().map(|p| self.projects = p),
-            View::Tasks { project, .. } => self.store.tasks(project).map(|mut t| {
-                if self.hide_completed {
-                    t.retain(|t| !t.completed);
-                }
-                self.tasks = t;
-            }),
-        };
-        if let Err(e) = loaded {
-            self.status = Some(e.to_string());
-            return;
+        let found = project
+            .as_ref()
+            .and_then(|path| self.projects.iter().position(|p| &p.path == path));
+        if project.is_some() && found.is_none() {
+            // Il progetto aperto è sparito dal disco: si torna all'elenco progetti.
+            self.focus = Focus::Projects;
         }
-        let found = path.and_then(|p| match self.view {
-            View::Projects => self.projects.iter().position(|x| x.path == p),
-            View::Tasks { .. } => self.tasks.iter().position(|x| x.path == p),
-        });
-        self.selected = found.unwrap_or_else(|| index.min(self.len().saturating_sub(1)));
+        self.project_sel = found.unwrap_or_else(|| nearest(self.project_sel, self.projects.len()));
+        self.load_tasks(task, self.task_sel);
     }
+
+    /// Carica i task del progetto selezionato e poi l'anteprima.
+    fn load_tasks(&mut self, task: Option<PathBuf>, index: usize) {
+        self.tasks = match self.selected_project().map(|p| self.store.tasks(&p.path)) {
+            None => Vec::new(),
+            Some(Ok(mut tasks)) => {
+                if self.hide_completed {
+                    tasks.retain(|t| !t.completed);
+                }
+                tasks
+            }
+            Some(Err(e)) => {
+                self.status = Some(e.to_string());
+                Vec::new()
+            }
+        };
+        let found = task.and_then(|path| self.tasks.iter().position(|t| t.path == path));
+        self.task_sel = found.unwrap_or_else(|| nearest(index, self.tasks.len()));
+        self.load_preview();
+    }
+
+    /// Rilegge il file del task selezionato. Lo scroll riparte da zero solo se il task è cambiato.
+    fn load_preview(&mut self) {
+        let path = self.selected_task().map(|t| t.path.clone());
+        if path != self.preview_path {
+            self.preview_scroll = 0;
+        }
+        self.preview = path.as_ref().map(|p| match self.store.read_task(p) {
+            Ok(text) => text,
+            Err(e) => format!("⚠ {e}"),
+        });
+        self.preview_path = path;
+        self.preview_scroll = self.preview_scroll.min(self.max_scroll());
+        if self.preview.is_none() && self.focus == Focus::Preview {
+            self.focus = Focus::Tasks;
+        }
+    }
+
+    /// Si può scorrere finché l'ultima riga del file è in cima al pannello.
+    fn max_scroll(&self) -> u16 {
+        let lines = self.preview.as_deref().map_or(0, |p| p.lines().count());
+        u16::try_from(lines.saturating_sub(1)).unwrap_or(u16::MAX)
+    }
+}
+
+/// Sposta un indice di `delta` restando dentro `0..len`.
+fn step(index: usize, delta: isize, len: usize) -> usize {
+    index
+        .saturating_add_signed(delta)
+        .min(len.saturating_sub(1))
+}
+
+/// L'indice valido più vicino a `index` in una lista di `len` elementi.
+fn nearest(index: usize, len: usize) -> usize {
+    index.min(len.saturating_sub(1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{
-        app_with, fixture_root, press, type_text, FailingOpener, RecordingOpener,
+        app_with, fixture_root, press, type_text, write, FailingOpener, RecordingOpener,
     };
     use ratatui::crossterm::event::{KeyCode::*, KeyModifiers};
     use std::fs;
@@ -322,50 +392,151 @@ mod tests {
         app.projects.iter().map(|p| p.name.as_str()).collect()
     }
 
+    fn task_titles(app: &App) -> Vec<&str> {
+        app.tasks.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    /// Focus sui task di General: [crocchette (aperto), rotto (⚠), gatto (completato)].
+    fn open_general(root: &Path, opener: impl Opener + 'static) -> App {
+        let mut app = app_with(root, opener);
+        press(&mut app, &[Char('l')]);
+        app
+    }
+
+    // --- Avvio e navigazione ---
+
     #[test]
-    fn starts_on_projects_with_first_selected() {
+    fn starts_on_projects_with_first_project_tasks_and_preview_loaded() {
         let dir = fixture_root();
         let app = app_with(dir.path(), RecordingOpener::default());
-        assert_eq!(app.view, View::Projects);
+        assert_eq!(app.focus, Focus::Projects);
         assert_eq!(project_names(&app), vec!["General", "Spesa"]);
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.project_sel, 0);
+        assert_eq!(
+            task_titles(&app),
+            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
+        );
+        assert_eq!(app.task_sel, 0);
+        assert!(app
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("title: comprare le crocchette"));
         assert_eq!(app.mode, Mode::Normal);
     }
 
     #[test]
-    fn movement_is_clamped() {
+    fn project_movement_is_clamped() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Up, Char('k')]);
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.project_sel, 0);
         press(&mut app, &[Down, Char('j'), Down]);
-        assert_eq!(app.selected, 1);
+        assert_eq!(app.project_sel, 1);
         press(&mut app, &[Char('k')]);
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.project_sel, 0);
     }
 
     #[test]
-    fn enter_opens_project_and_esc_or_backspace_go_back() {
+    fn moving_project_selection_loads_its_tasks_and_preview() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('j')]);
+        assert_eq!(task_titles(&app), vec!["latte"]);
+        assert_eq!(app.task_sel, 0);
+        assert_eq!(app.preview.as_deref(), Some("latte intero\n"));
+        assert_eq!(app.focus, Focus::Projects);
+    }
+
+    #[test]
+    fn l_and_h_move_focus_along_projects_tasks_preview() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('h')]);
+        assert_eq!(app.focus, Focus::Projects);
+        press(&mut app, &[Char('l')]);
+        assert_eq!(app.focus, Focus::Tasks);
+        press(&mut app, &[Right]);
+        assert_eq!(app.focus, Focus::Preview);
+        press(&mut app, &[Char('l')]);
+        assert_eq!(app.focus, Focus::Preview);
+        press(&mut app, &[Left]);
+        assert_eq!(app.focus, Focus::Tasks);
+        press(&mut app, &[Char('h')]);
+        assert_eq!(app.focus, Focus::Projects);
+    }
+
+    #[test]
+    fn enter_on_project_focuses_tasks_and_esc_backspace_go_back() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Enter]);
+        assert_eq!(app.focus, Focus::Tasks);
+        assert_eq!(app.project_sel, 1);
+        press(&mut app, &[Char('l'), Esc]);
+        assert_eq!(app.focus, Focus::Tasks);
+        press(&mut app, &[Backspace]);
+        assert_eq!(app.focus, Focus::Projects);
         assert_eq!(
-            app.view,
-            View::Tasks {
-                project: dir.path().join("Spesa"),
-                name: "Spesa".into()
-            }
+            app.project_sel, 1,
+            "resta selezionato il progetto da cui si esce"
         );
-        assert_eq!(app.tasks.len(), 1);
-        assert_eq!(app.selected, 0);
-        press(&mut app, &[Esc]);
-        assert_eq!(app.view, View::Projects);
-        assert_eq!(
-            app.selected, 1,
-            "torna selezionato il progetto da cui si esce"
+    }
+
+    #[test]
+    fn preview_needs_a_task_to_take_focus() {
+        let dir = fixture_root();
+        fs::create_dir(dir.path().join("Vuoto")).unwrap();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Down, Char('l'), Char('l')]);
+        assert_eq!(app.focus, Focus::Tasks);
+        assert_eq!(app.preview, None);
+    }
+
+    #[test]
+    fn task_movement_updates_preview_and_keeps_project() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('j'), Char('j'), Char('j')]);
+        assert_eq!(app.task_sel, 2);
+        assert_eq!(app.project_sel, 0);
+        assert!(app
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("title: comprare un gatto"));
+        press(&mut app, &[Up]);
+        assert_eq!(app.task_sel, 1);
+        assert!(app.preview.as_deref().unwrap().contains("[non chiuso"));
+    }
+
+    #[test]
+    fn preview_scrolls_when_focused_clamped_to_content() {
+        let dir = fixture_root();
+        let lines: String = (1..=10).map(|i| format!("riga {i}\n")).collect();
+        write(&dir.path().join("Spesa/latte.md"), &lines);
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(
+            &mut app,
+            &[Down, Char('l'), Char('l'), Char('j'), Down, Char('j')],
         );
-        press(&mut app, &[Enter, Backspace]);
-        assert_eq!(app.view, View::Projects);
+        assert_eq!(app.preview_scroll, 3);
+        press(&mut app, &[Char('k')]);
+        assert_eq!(app.preview_scroll, 2);
+        press(&mut app, &[Char('j'); 20]);
+        assert_eq!(app.preview_scroll, 9, "l'ultima riga resta visibile");
+        press(&mut app, &[Up; 20]);
+        assert_eq!(app.preview_scroll, 0);
+    }
+
+    #[test]
+    fn preview_scroll_resets_when_task_changes() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l'), Char('j')]);
+        assert_eq!(app.preview_scroll, 1);
+        press(&mut app, &[Char('h'), Char('j')]);
+        assert_eq!(app.preview_scroll, 0);
     }
 
     #[test]
@@ -379,43 +550,78 @@ mod tests {
         assert!(app.should_quit);
     }
 
+    // --- Ricarica dal disco ---
+
     #[test]
-    fn reload_keeps_selection_on_same_path() {
+    fn reload_keeps_selection_on_same_project_path() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down]);
         fs::create_dir(dir.path().join("Aaa")).unwrap();
         app.reload();
         assert_eq!(project_names(&app), vec!["General", "Aaa", "Spesa"]);
-        assert_eq!(app.selected, 2);
+        assert_eq!(app.project_sel, 2);
+        assert_eq!(task_titles(&app), vec!["latte"]);
     }
 
     #[test]
-    fn reload_moves_to_nearest_when_selected_disappears() {
+    fn reload_keeps_selection_on_same_task_path() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down]);
+        write(
+            &dir.path().join("General/0.md"),
+            "---\ntitle: primo\ncreated: 2025-01-01\n---\n",
+        );
+        app.reload();
+        assert_eq!(app.tasks[app.task_sel].title, "rotto");
+    }
+
+    #[test]
+    fn reload_moves_to_nearest_when_selected_project_disappears() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down]);
         fs::remove_dir_all(dir.path().join("Spesa")).unwrap();
         app.reload();
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.project_sel, 0);
+        assert_eq!(task_titles(&app).len(), 3);
     }
 
     #[test]
-    fn reload_returns_to_projects_when_open_project_vanishes() {
+    fn reload_returns_focus_to_projects_when_open_project_vanishes() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Down, Enter]);
+        press(&mut app, &[Down, Char('l'), Char('l')]);
         fs::remove_dir_all(dir.path().join("Spesa")).unwrap();
         app.reload();
-        assert_eq!(app.view, View::Projects);
+        assert_eq!(app.focus, Focus::Projects);
         assert_eq!(project_names(&app), vec!["General"]);
+    }
+
+    #[test]
+    fn reload_refreshes_preview_and_keeps_scroll() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l'), Char('j')]);
+        let edited = fs::read_to_string(&a).unwrap() + "nota aggiunta a mano\n";
+        fs::write(&a, edited).unwrap();
+        app.reload();
+        assert!(app
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("nota aggiunta a mano"));
+        assert_eq!(app.preview_scroll, 1);
+        assert_eq!(app.focus, Focus::Preview);
     }
 
     #[test]
     fn reload_during_input_keeps_buffer() {
         let dir = fixture_root();
-        let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter, Char('n')]);
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
         type_text(&mut app, "torta");
         fs::write(dir.path().join("General/nuovo.md"), "x").unwrap();
         app.reload();
@@ -429,16 +635,7 @@ mod tests {
         assert_eq!(app.tasks.len(), 4);
     }
 
-    fn task_titles(app: &App) -> Vec<&str> {
-        app.tasks.iter().map(|t| t.title.as_str()).collect()
-    }
-
-    /// Apre General: [crocchette (aperto), rotto (⚠), gatto (completato)].
-    fn open_general(root: &std::path::Path, opener: impl Opener + 'static) -> App {
-        let mut app = app_with(root, opener);
-        press(&mut app, &[Enter]);
-        app
-    }
+    // --- Azioni sui task ---
 
     #[test]
     fn space_toggles_and_cursor_stays_on_row() {
@@ -451,7 +648,7 @@ mod tests {
             task_titles(&app),
             vec!["rotto", "comprare le crocchette", "comprare un gatto"]
         );
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.task_sel, 0);
         press(&mut app, &[Down, Char(' ')]);
         assert!(
             !app.tasks
@@ -459,6 +656,34 @@ mod tests {
                 .find(|t| t.title == "comprare le crocchette")
                 .unwrap()
                 .completed
+        );
+    }
+
+    #[test]
+    fn space_works_from_preview_and_refreshes_it() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l'), Char(' ')]);
+        assert_eq!(
+            app.selected_task().unwrap().path,
+            dir.path().join("General/a.md")
+        );
+        assert!(app
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("completed: 2026-12-10"));
+    }
+
+    #[test]
+    fn space_in_projects_does_nothing() {
+        let dir = fixture_root();
+        let before = fs::read_to_string(dir.path().join("General/a.md")).unwrap();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char(' ')]);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("General/a.md")).unwrap(),
+            before
         );
     }
 
@@ -486,14 +711,15 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_task_opens_it() {
+    fn enter_on_task_or_preview_opens_it() {
         let dir = fixture_root();
         let opener = RecordingOpener::default();
         let opened = opener.0.clone();
         let mut app = open_general(dir.path(), opener);
-        press(&mut app, &[Enter]);
-        assert_eq!(*opened.borrow(), vec![dir.path().join("General/a.md")]);
-        assert!(matches!(app.view, View::Tasks { .. }));
+        press(&mut app, &[Enter, Char('l'), Enter]);
+        let a = dir.path().join("General/a.md");
+        assert_eq!(*opened.borrow(), vec![a.clone(), a]);
+        assert_eq!(app.focus, Focus::Preview);
     }
 
     #[test]
@@ -518,7 +744,12 @@ mod tests {
         press(&mut app, &[Enter]);
         assert_eq!(app.mode, Mode::Normal);
         assert!(dir.path().join("General/torta-margherita.md").is_file());
-        assert_eq!(app.tasks[app.selected].title, "Torta margherita");
+        assert_eq!(app.tasks[app.task_sel].title, "Torta margherita");
+        assert!(app
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("title: Torta margherita"));
     }
 
     #[test]
@@ -528,7 +759,9 @@ mod tests {
         press(&mut app, &[Char('n')]);
         type_text(&mut app, "DNNR");
         press(&mut app, &[Enter]);
-        assert_eq!(app.projects[app.selected].name, "DNNR");
+        assert_eq!(app.projects[app.project_sel].name, "DNNR");
+        assert!(app.tasks.is_empty());
+        assert_eq!(app.focus, Focus::Projects);
     }
 
     #[test]
@@ -560,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_requires_confirmation() {
+    fn delete_project_requires_confirmation() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Char('d')]);
@@ -577,7 +810,7 @@ mod tests {
         press(&mut app, &[Char('d'), Char('y')]);
         assert!(!dir.path().join("Spesa").exists());
         assert_eq!(project_names(&app), vec!["General"]);
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.project_sel, 0);
     }
 
     #[test]
@@ -587,16 +820,46 @@ mod tests {
         press(&mut app, &[Char('d'), Char('y')]);
         assert!(!dir.path().join("General/a.md").exists());
         assert_eq!(app.tasks.len(), 2);
+        assert_eq!(app.focus, Focus::Tasks);
     }
 
     #[test]
-    fn h_hides_and_shows_completed() {
+    fn deleting_last_task_from_preview_moves_focus_to_tasks() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(
+            &mut app,
+            &[Down, Char('l'), Char('l'), Char('d'), Char('y')],
+        );
+        assert!(app.tasks.is_empty());
+        assert_eq!(app.preview, None);
+        assert_eq!(app.focus, Focus::Tasks);
+    }
+
+    #[test]
+    fn c_hides_and_shows_completed_and_h_no_longer_does() {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Char('h')]);
+        press(&mut app, &[Char('c')]);
         assert_eq!(task_titles(&app), vec!["comprare le crocchette", "rotto"]);
-        press(&mut app, &[Char('h')]);
+        assert!(app.hide_completed);
+        press(&mut app, &[Char('c')]);
         assert_eq!(app.tasks.len(), 3);
+        press(&mut app, &[Char('h')]);
+        assert!(!app.hide_completed);
+        assert_eq!(app.focus, Focus::Projects);
+    }
+
+    #[test]
+    fn hidden_completed_stay_hidden_when_switching_project() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("Spesa/fatto.md"),
+            "---\ntitle: fatto\ncompleted: 2026-01-01\n---\n",
+        );
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('c'), Down]);
+        assert_eq!(task_titles(&app), vec!["latte"]);
     }
 
     #[test]
@@ -632,19 +895,19 @@ mod tests {
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a).unwrap().contains("priority: high\n"));
-        assert_eq!(app.tasks[app.selected].path, a);
+        assert_eq!(app.tasks[app.task_sel].path, a);
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a).unwrap().contains("priority: low\n"));
         assert_eq!(
             task_titles(&app),
             vec!["rotto", "comprare le crocchette", "comprare un gatto"]
         );
-        assert_eq!(app.selected, 1, "il cursore segue il task nel nuovo gruppo");
+        assert_eq!(app.task_sel, 1, "il cursore segue il task nel nuovo gruppo");
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a)
             .unwrap()
             .contains("priority: medium\n"));
-        assert_eq!(app.selected, 0);
+        assert_eq!(app.task_sel, 0);
     }
 
     #[test]
@@ -661,12 +924,16 @@ mod tests {
     }
 
     #[test]
-    fn p_in_projects_view_does_nothing() {
+    fn p_in_projects_does_nothing() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
+        let before = fs::read_to_string(dir.path().join("General/a.md")).unwrap();
         press(&mut app, &[Char('p')]);
-        assert_eq!(app.view, View::Projects);
-        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.focus, Focus::Projects);
         assert_eq!(app.status, None);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("General/a.md")).unwrap(),
+            before
+        );
     }
 }

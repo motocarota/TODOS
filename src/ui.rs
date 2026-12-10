@@ -1,77 +1,157 @@
 //! Rendering della TUI a partire dallo stato `App`.
+//!
+//! ```text
+//! ┌ Progetti ─┐┌ <progetto> ──────────┐   40% dell'altezza
+//! └───────────┘└──────────────────────┘   colonne 30/70
+//! ┌ <file del task selezionato> ──────┐
+//! │ contenuto grezzo                  │   60% dell'altezza
+//! └───────────────────────────────────┘
+//!  riga di stato
+//!  riga di aiuto
+//! ```
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, InputKind, Mode, View};
+use crate::app::{App, Focus, InputKind, Mode};
 use crate::store::TaskEntry;
 
+/// Colore del bordo del pannello che ha il focus.
+const FOCUS: Color = Color::Cyan;
+
 pub fn render(frame: &mut Frame, app: &App) {
-    let [title_area, list_area, status_area, help_area] = Layout::vertical([
-        Constraint::Length(2),
+    let [main, status_area, help_area] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    let [top, preview_area] =
+        Layout::vertical([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(main);
+    let [projects_area, tasks_area] =
+        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)]).areas(top);
 
-    let title = match &app.view {
-        View::Projects => "TODOS".to_string(),
-        View::Tasks { name, .. } => name.clone(),
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(title).style(Style::new().add_modifier(Modifier::BOLD))),
-        title_area,
-    );
-
-    let (items, selected_row) = match app.view {
-        View::Projects => (project_items(app), app.selected),
-        View::Tasks { .. } => task_rows(app),
-    };
-    if items.is_empty() {
-        let hint = match app.view {
-            View::Projects => "  Nessun progetto: premi n per crearne uno",
-            View::Tasks { .. } => "  Nessun task: premi n per crearne uno",
-        };
-        frame.render_widget(
-            Paragraph::new(hint).style(Style::new().fg(Color::DarkGray)),
-            list_area,
-        );
-    } else {
-        let list = List::new(items)
-            .highlight_symbol("> ")
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        let mut state = ListState::default().with_selected(Some(selected_row));
-        frame.render_stateful_widget(list, list_area, &mut state);
-    }
-
+    render_projects(frame, app, projects_area);
+    render_tasks(frame, app, tasks_area);
+    render_preview(frame, app, preview_area);
     frame.render_widget(Paragraph::new(status_line(app)), status_area);
     frame.render_widget(Paragraph::new(help_line(app)), help_area);
 }
 
-fn project_items(app: &App) -> Vec<ListItem<'static>> {
+fn panel(title: String, focused: bool) -> Block<'static> {
+    let block = Block::bordered().title(format!(" {title} "));
+    if focused {
+        block
+            .border_style(Style::new().fg(FOCUS))
+            .title_style(Style::new().fg(FOCUS).add_modifier(Modifier::BOLD))
+    } else {
+        block
+    }
+}
+
+/// Lista con il marcatore `> ` sulla riga selezionata; in negativo solo se il pannello ha il focus.
+fn render_list(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block<'static>,
+    items: Vec<ListItem<'static>>,
+    selected: usize,
+    focused: bool,
+    empty_hint: &'static str,
+) {
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(empty_hint)
+                .style(Style::new().fg(Color::DarkGray))
+                .wrap(Wrap { trim: true })
+                .block(block),
+            area,
+        );
+        return;
+    }
+    let highlight = if focused {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    };
+    let list = List::new(items)
+        .block(block)
+        .highlight_symbol("> ")
+        .highlight_style(highlight);
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_projects(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.focus == Focus::Projects;
     let width = app
         .projects
         .iter()
         .map(|p| p.name.chars().count())
         .max()
         .unwrap_or(0);
-    app.projects
+    let items = app
+        .projects
         .iter()
-        .map(|p| {
-            ListItem::new(format!(
-                "{:<width$}  {:>3}/{} task",
-                p.name, p.open, p.total
-            ))
-        })
-        .collect()
+        .map(|p| ListItem::new(format!("{:<width$}  {}/{}", p.name, p.open, p.total)))
+        .collect();
+    render_list(
+        frame,
+        area,
+        panel("Progetti".into(), focused),
+        items,
+        app.project_sel,
+        focused,
+        "Nessun progetto: premi n per crearne uno",
+    );
 }
 
-/// Righe della vista task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, COMPLETATI) seguita dai suoi task.
-/// Restituisce anche la riga a cui corrisponde `app.selected`, che conta solo i task.
+fn render_tasks(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.focus == Focus::Tasks;
+    let title = app
+        .selected_project()
+        .map_or_else(|| "Task".to_string(), |p| p.name.clone());
+    let (items, selected_row) = task_rows(app);
+    let hint = if app.selected_project().is_some() {
+        "Nessun task: premi n per crearne uno"
+    } else {
+        ""
+    };
+    render_list(
+        frame,
+        area,
+        panel(title, focused),
+        items,
+        selected_row,
+        focused,
+        hint,
+    );
+}
+
+fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.focus == Focus::Preview;
+    let title = app
+        .selected_task()
+        .and_then(|t| t.path.file_name())
+        .map_or_else(
+            || "Anteprima".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+    let block = panel(title, focused);
+    let paragraph = match &app.preview {
+        Some(text) => Paragraph::new(text.replace('\t', "    "))
+            .wrap(Wrap { trim: false })
+            .scroll((app.preview_scroll, 0)),
+        None => Paragraph::new("Nessun task selezionato").style(Style::new().fg(Color::DarkGray)),
+    };
+    frame.render_widget(paragraph.block(block), area);
+}
+
+/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, COMPLETATI) seguita dai suoi task.
+/// Restituisce anche la riga a cui corrisponde `app.task_sel`, che conta solo i task.
 fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     let header_style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
     let mut items = Vec::new();
@@ -87,7 +167,7 @@ fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
             items.push(ListItem::new(Line::from(group).style(header_style)));
             current_group = Some(group);
         }
-        if i == app.selected {
+        if i == app.task_sel {
             selected_row = items.len();
         }
         items.push(task_item(t));
@@ -139,15 +219,22 @@ fn status_line(app: &App) -> Line<'static> {
 }
 
 fn help_line(app: &App) -> Line<'static> {
-    let text = match (&app.mode, &app.view) {
-        (Mode::Input { .. }, _) => "⏎ conferma  esc annulla",
-        (Mode::Confirm { .. }, _) => "y conferma  qualsiasi altro tasto annulla",
-        (Mode::Normal, View::Projects) => "↑↓/jk muovi  ⏎ apri  n nuovo  d elimina  q esci",
-        (Mode::Normal, View::Tasks { .. }) if app.hide_completed => {
-            "␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h mostra completati  esc indietro  q esci"
+    let completed = if app.hide_completed {
+        "c mostra completati"
+    } else {
+        "c nascondi completati"
+    };
+    let text = match (&app.mode, app.focus) {
+        (Mode::Input { .. }, _) => "⏎ conferma  esc annulla".to_string(),
+        (Mode::Confirm { .. }, _) => "y conferma  qualsiasi altro tasto annulla".to_string(),
+        (Mode::Normal, Focus::Projects) => {
+            format!("hjkl naviga  n nuovo progetto  d elimina  {completed}  q esci")
         }
-        (Mode::Normal, View::Tasks { .. }) => {
-            "␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h nascondi completati  esc indietro  q esci"
+        (Mode::Normal, Focus::Tasks) => format!(
+            "hjkl naviga  ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  {completed}  q esci"
+        ),
+        (Mode::Normal, Focus::Preview) => {
+            "jk scorri  h indietro  ␣ completa  p priorità  ⏎ apri  d elimina  q esci".to_string()
         }
     };
     Line::from(text).style(Style::new().fg(Color::DarkGray))
@@ -156,15 +243,23 @@ fn help_line(app: &App) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{app_with, fixture_root, press, type_text, RecordingOpener};
+    use crate::testutil::{app_with, fixture_root, press, type_text, write, RecordingOpener};
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
     use ratatui::crossterm::event::KeyCode::*;
     use ratatui::Terminal;
 
-    fn screen(app: &App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    const W: u16 = 100;
+    const H: u16 = 30;
+
+    fn buffer(app: &App) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(W, H)).unwrap();
         terminal.draw(|f| render(f, app)).unwrap();
-        let buf = terminal.backend().buffer();
+        terminal.backend().buffer().clone()
+    }
+
+    fn screen(app: &App) -> String {
+        let buf = buffer(app);
         buf.content
             .chunks(buf.area.width as usize)
             .map(|row| {
@@ -178,52 +273,6 @@ mod tests {
             .join("\n")
     }
 
-    #[test]
-    fn projects_view() {
-        let dir = fixture_root();
-        let app = app_with(dir.path(), RecordingOpener::default());
-        let s = screen(&app);
-        assert!(s.starts_with("TODOS"), "{s}");
-        assert!(s.contains("> General    2/3 task"), "{s}");
-        assert!(s.contains("  Spesa      1/1 task"), "{s}");
-        assert!(s.contains("q esci"), "{s}");
-    }
-
-    #[test]
-    fn tasks_view() {
-        let dir = fixture_root();
-        let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter]);
-        let s = screen(&app);
-        assert!(s.starts_with("General"), "{s}");
-        assert!(s.contains("> [ ] comprare le crocchette  #gatto"), "{s}");
-        assert!(s.contains("  [ ] ⚠ rotto"), "{s}");
-        assert!(s.contains("  [x] comprare un gatto  #gatto"), "{s}");
-        assert!(s.contains("h nascondi completati"), "{s}");
-    }
-
-    #[test]
-    fn input_confirm_and_status_lines() {
-        let dir = fixture_root();
-        let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter, Char('n')]);
-        type_text(&mut app, "tor");
-        assert!(screen(&app).contains("Nuovo task: tor█"));
-        press(&mut app, &[Esc, Char('d')]);
-        assert!(screen(&app).contains("Spostare \"comprare le crocchette\" nel Cestino? (y/n)"));
-        press(&mut app, &[Char('n')]);
-        assert!(screen(&app).contains("Annullato"));
-    }
-
-    #[test]
-    fn empty_project_shows_hint() {
-        let dir = fixture_root();
-        std::fs::create_dir(dir.path().join("Vuoto")).unwrap();
-        let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Down, Down, Enter]);
-        assert!(screen(&app).contains("Nessun task: premi n per crearne uno"));
-    }
-
     fn line_of(screen: &str, needle: &str) -> usize {
         screen
             .lines()
@@ -231,34 +280,67 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle:?} non trovato in:\n{screen}"))
     }
 
+    /// Colonna (in caratteri) di `needle` nella riga `row`.
+    fn col_of(screen: &str, row: usize, needle: &str) -> usize {
+        let line = screen.lines().nth(row).unwrap();
+        let byte = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} non trovato in {line:?}"));
+        line[..byte].chars().count()
+    }
+
     #[test]
-    fn tasks_are_grouped_under_priority_headers() {
+    fn three_panels_projects_left_tasks_right_preview_below() {
         let dir = fixture_root();
-        crate::testutil::write(
+        let app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        let top = line_of(&s, "Progetti");
+        assert_eq!(top, 0, "{s}");
+        assert!(col_of(&s, top, "General") >= (W as usize) * 30 / 100, "{s}");
+        let preview = line_of(&s, "a.md");
+        assert!(preview > line_of(&s, "comprare un gatto"), "{s}");
+        assert!(
+            preview < (H as usize) / 2,
+            "l'anteprima occupa la parte bassa:\n{s}"
+        );
+    }
+
+    #[test]
+    fn projects_panel_lists_names_with_open_total() {
+        let dir = fixture_root();
+        let app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        assert!(s.contains("> General  2/3"), "{s}");
+        assert!(s.contains("  Spesa    1/1"), "{s}");
+    }
+
+    #[test]
+    fn tasks_panel_groups_by_priority_with_tags() {
+        let dir = fixture_root();
+        write(
             &dir.path().join("General/urgente.md"),
             "---\ntitle: urgente\npriority: high\n---\n",
         );
-        let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter]);
+        let app = app_with(dir.path(), RecordingOpener::default());
         let s = screen(&app);
         let order = [
-            line_of(&s, "  HIGH"),
+            line_of(&s, "HIGH"),
             line_of(&s, "> [ ] urgente"),
-            line_of(&s, "  MEDIUM"),
-            line_of(&s, "  [ ] comprare le crocchette"),
+            line_of(&s, "MEDIUM"),
+            line_of(&s, "  [ ] comprare le crocchette  #gatto"),
             line_of(&s, "  [ ] ⚠ rotto"),
-            line_of(&s, "  COMPLETATI"),
-            line_of(&s, "  [x] comprare un gatto"),
+            line_of(&s, "COMPLETATI"),
+            line_of(&s, "  [x] comprare un gatto  #gatto"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
-        assert!(!s.contains("  LOW"), "i gruppi vuoti non compaiono:\n{s}");
+        assert!(!s.contains("LOW"), "i gruppi vuoti non compaiono:\n{s}");
     }
 
     #[test]
     fn selection_marker_lands_on_task_rows_not_headers() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter, Down, Down]);
+        press(&mut app, &[Char('l'), Down, Down]);
         let s = screen(&app);
         assert!(s.contains("> [x] comprare un gatto"), "{s}");
         assert!(
@@ -268,12 +350,117 @@ mod tests {
     }
 
     #[test]
-    fn hidden_completed_hides_their_header_and_help_mentions_p() {
+    fn preview_shows_raw_file_of_selected_task() {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
-        press(&mut app, &[Enter, Char('h')]);
         let s = screen(&app);
-        assert!(!s.contains("COMPLETATI"), "{s}");
-        assert!(s.contains("p priorità"), "{s}");
+        let title = line_of(&s, "a.md");
+        assert!(s.lines().nth(title + 1).unwrap().contains("---"), "{s}");
+        assert!(
+            s.lines()
+                .nth(title + 2)
+                .unwrap()
+                .contains("title: comprare le crocchette"),
+            "{s}"
+        );
+        press(&mut app, &[Char('l'), Down, Down]);
+        let s = screen(&app);
+        assert!(s.contains("b.md"), "{s}");
+        assert!(s.contains("completed: 2026-01-03"), "{s}");
+    }
+
+    #[test]
+    fn preview_scroll_hides_first_lines() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l'), Char('l'), Char('j'), Char('j')]);
+        let s = screen(&app);
+        let title = line_of(&s, "a.md");
+        assert!(
+            s.lines()
+                .nth(title + 1)
+                .unwrap()
+                .contains("created: 2026-01-01"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn long_preview_lines_wrap() {
+        let dir = fixture_root();
+        let long = format!("{} FINE\n", "parola ".repeat(30));
+        write(&dir.path().join("Spesa/latte.md"), &long);
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down]);
+        assert!(screen(&app).contains("FINE"));
+    }
+
+    #[test]
+    fn focused_panel_has_highlighted_border() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        let preview_row = line_of(&screen(&app), "a.md") as u16;
+        let corners = |app: &App| {
+            let buf = buffer(app);
+            [
+                buf[(0, 0)].fg,
+                buf[(W * 30 / 100, 0)].fg,
+                buf[(0, preview_row)].fg,
+            ]
+        };
+        assert_eq!(corners(&app), [FOCUS, Color::Reset, Color::Reset]);
+        press(&mut app, &[Char('l')]);
+        assert_eq!(corners(&app), [Color::Reset, FOCUS, Color::Reset]);
+        press(&mut app, &[Char('l')]);
+        assert_eq!(corners(&app), [Color::Reset, Color::Reset, FOCUS]);
+    }
+
+    #[test]
+    fn empty_project_shows_hints() {
+        let dir = fixture_root();
+        std::fs::create_dir(dir.path().join("Vuoto")).unwrap();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Down]);
+        let s = screen(&app);
+        assert!(s.contains("Nessun task: premi n per crearne uno"), "{s}");
+        assert!(s.contains("Nessun task selezionato"), "{s}");
+    }
+
+    #[test]
+    fn help_line_depends_on_focus() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        assert!(s.contains("n nuovo progetto"), "{s}");
+        assert!(s.contains("q esci"), "{s}");
+        press(&mut app, &[Char('l')]);
+        let s = screen(&app);
+        assert!(s.contains("␣ completa"), "{s}");
+        assert!(s.contains("c nascondi completati"), "{s}");
+        press(&mut app, &[Char('c')]);
+        assert!(screen(&app).contains("c mostra completati"));
+        press(&mut app, &[Char('l')]);
+        assert!(screen(&app).contains("jk scorri"));
+    }
+
+    #[test]
+    fn input_confirm_and_status_lines() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l'), Char('n')]);
+        type_text(&mut app, "tor");
+        assert!(screen(&app).contains("Nuovo task: tor█"));
+        press(&mut app, &[Esc, Char('d')]);
+        assert!(screen(&app).contains("Spostare \"comprare le crocchette\" nel Cestino? (y/n)"));
+        press(&mut app, &[Char('n')]);
+        assert!(screen(&app).contains("Annullato"));
+    }
+
+    #[test]
+    fn hidden_completed_hides_their_header() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('c')]);
+        assert!(!screen(&app).contains("COMPLETATI"));
     }
 }

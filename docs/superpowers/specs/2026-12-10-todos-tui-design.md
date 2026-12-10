@@ -12,7 +12,7 @@ I dati sono file markdown in `~/.TODOS`, modificabili sia dall'app sia a mano
 ### Criteri di successo
 
 - All'avvio si vede l'elenco dei progetti con il numero di task.
-- Si entra in un progetto, si spunta un task come completato, si apre il task in Sublime Text.
+- Si seleziona un progetto, si legge un task nell'anteprima, lo si spunta come completato e lo si apre in Sublime Text.
 - Si creano ed eliminano progetti e task dall'app.
 - File e cartelle creati o modificati a mano compaiono nell'app senza riavviarla.
 - L'app non corrompe mai un file scritto a mano.
@@ -100,45 +100,58 @@ definitivamente. Serve sempre una conferma `y/n`.
 
 ## Interfaccia (TUI)
 
-Il terminale funziona a schermo intero (ratatui + crossterm). In ogni vista c'è una riga
-di aiuto con i tasti e una riga di stato per conferme ed errori, che si svuota al tasto successivo.
-
-### Vista Progetti (iniziale)
+Il terminale funziona a schermo intero (ratatui + crossterm). C'è un'unica vista a tre pannelli.
+In fondo stanno una riga di stato per conferme ed errori, che si svuota al tasto successivo, e una
+riga di aiuto con i tasti del pannello attivo.
 
 ```
- TODOS
-
- > General        2/4 task
-   DNNR           5/13 task
-   HACCP          0/9 task
-
- ↑↓/jk muovi  ⏎ apri  n nuovo  d elimina  q esci
+┌ Progetti ──────┐┌ General ──────────────────────────────┐
+│> General  2/3  ││  HIGH                                 │   40% dell'altezza
+│  DNNR     5/13 ││> [ ] Torta margherita  #casa          │   colonne 30% / 70%
+│  HACCP    0/9  ││  MEDIUM                               │
+│                ││  [ ] comprare le crocchette  #gatto   │
+└────────────────┘└───────────────────────────────────────┘
+┌ torta-margherita.md ────────────────────────────────────┐
+│---                                                      │
+│title: Torta margherita                                  │   60% dell'altezza
+│...                                                      │
+└─────────────────────────────────────────────────────────┘
+ riga di stato
+ hjkl naviga  ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  c nascondi completati  q esci
 ```
 
-- Il conteggio è `aperti/totali`.
-- L'ordine è alfabetico, senza distinzione di maiuscole, con `General` sempre primo.
-- `⏎` apre la vista Task del progetto selezionato.
-- `n` apre l'input inline "Nuovo progetto:". `⏎` conferma, `esc` annulla.
-- `d` chiede `Spostare "<nome>" e N task nel Cestino? y/n`.
+### Focus e navigazione
+
+- Il focus è sempre su un pannello, che ha il bordo evidenziato. All'avvio è su Progetti.
+- `l`/`→` sposta il focus in avanti (Progetti → Task → Anteprima). `h`/`←` lo riporta indietro.
+  Anche `esc`/`backspace` tornano indietro di un pannello. L'Anteprima prende il focus solo
+  se c'è un task selezionato.
+- `j`/`k` e `↓`/`↑` muovono la selezione nella lista che ha il focus. Nell'Anteprima scorrono
+  il testo, che si ferma quando l'ultima riga del file arriva in cima al pannello.
+- Ogni pannello mostra sempre la selezione (`> `), ma è in negativo solo dove c'è il focus.
+- `c` mostra o nasconde i completati, da qualunque pannello. Vale solo per la sessione; all'avvio
+  i completati sono visibili.
 - `q` esce.
 
-### Vista Task
+### Pannello Progetti
 
-```
- General
+- Ogni riga mostra il nome e il conteggio `aperti/totali`.
+- L'ordine è alfabetico, senza distinzione di maiuscole, con `General` sempre primo.
+- Spostando la selezione, il pannello Task mostra subito i task del progetto evidenziato.
+- `⏎` equivale a `l`.
+- `n` apre l'input inline "Nuovo progetto:". `⏎` conferma, `esc` annulla.
+- `d` chiede `Spostare "<nome>" e N task nel Cestino? y/n`.
 
- > [ ] mandare la fattura a tizio  #lavoro
-   [ ] comprare le crocchette     #gatto
-   [x] comprare un gatto          #gatto
+### Pannello Task
 
- ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h nascondi completati  esc indietro  q esci
-```
+Il titolo del pannello è il nome del progetto selezionato.
 
 - I task aperti sono raggruppati per priorità sotto le intestazioni `HIGH`, `MEDIUM` e `LOW`.
   I completati vanno tutti in fondo, sotto `COMPLETATI`, qualunque sia la loro priorità. Dentro ogni
   gruppo l'ordine è per `created` crescente, poi per nome del file. I gruppi vuoti non compaiono e le
   intestazioni non si possono selezionare.
 - I tag compaiono come `#tag` dopo il titolo, solo in visualizzazione.
+- Spostando la selezione, l'Anteprima mostra subito il file del task evidenziato.
 - `spazio` alterna lo stato completato (scrittura chirurgica). Il cursore resta sulla stessa riga.
 - `p` cambia la priorità a rotazione: MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task nel
   nuovo gruppo. È disabilitato sui task con `⚠`.
@@ -147,17 +160,25 @@ di aiuto con i tasti e una riga di stato per conferme ed errori, che si svuota a
 - `n` apre l'input inline "Nuovo task:". `⏎` crea il file e si resta nella lista, con la
   selezione sul nuovo task. `esc` annulla.
 - `d` chiede `Spostare "<titolo>" nel Cestino? y/n`.
-- `h` mostra o nasconde i completati. Vale solo per la sessione; all'avvio i completati sono visibili.
-- `esc` o `backspace` torna alla vista Progetti.
-- `q` esce.
+
+### Pannello Anteprima
+
+- Il titolo è il nome del file. Il contenuto è il file grezzo, frontmatter incluso, con a capo
+  automatico. I byte non UTF-8 compaiono come `�`.
+- Lo scroll riparte da zero quando cambia il task selezionato.
+- `spazio`, `p`, `⏎`, `n` e `d` agiscono sul task mostrato, come nel pannello Task. Dopo la spunta
+  la selezione resta su quel task, invece che sulla stessa riga.
+- Se non c'è nessun task il pannello mostra "Nessun task selezionato". Se il task mostrato sparisce
+  e il progetto non ha più task, il focus torna al pannello Task.
 
 ### Ricarica automatica
 
 Un watcher (`notify` + debouncer, ~200 ms) osserva `~/.TODOS` in modo ricorsivo.
-A ogni evento la vista corrente viene ricaricata dal disco. La selezione resta sullo
-stesso progetto o file (per path), anche se l'ordine cambia. Se l'elemento selezionato
-non esiste più, la selezione si sposta all'indice più vicino. Se il progetto aperto
-viene eliminato, si torna alla vista Progetti.
+A ogni evento si ricaricano dal disco progetti, task e anteprima. La selezione resta sullo
+stesso progetto e sullo stesso file (per path), anche se l'ordine cambia, e anche lo scroll
+dell'anteprima resta dov'era. Se l'elemento selezionato non esiste più, la selezione si sposta
+all'indice più vicino. Se il progetto aperto viene eliminato mentre il focus è su Task o
+Anteprima, il focus torna su Progetti.
 
 ## Architettura
 
@@ -167,7 +188,7 @@ Un unico crate binario `todos`.
 |---|---|---|
 | `task` | Parsing di un file task (frontmatter + corpo) in `Task`; toggle chirurgico di `completed`; rendering del file per un nuovo task; slug. Funzioni pure su stringhe dove possibile. | `serde`, crate YAML |
 | `store` | Accesso al filesystem con radice parametrica: elenco progetti e conteggi, caricamento dei task di un progetto, creazione progetto/task, toggle (lettura → `task` → scrittura atomica), eliminazione nel Cestino. | `task`, `trash` |
-| `app` | Stato della UI senza I/O di terminale: vista, selezione, modalità (normale / input / conferma), filtro dei completati, messaggio di stato. `handle_key(KeyEvent) -> Vec<Action>` più l'applicazione delle azioni tramite `store`. | `store` |
+| `app` | Stato della UI senza I/O di terminale: pannello con il focus, selezione di progetto e task, contenuto e scroll dell'anteprima, modalità (normale / input / conferma), filtro dei completati, messaggio di stato. `handle_key(KeyEvent) -> Vec<Action>` più l'applicazione delle azioni tramite `store`. | `store` |
 | `ui` | Funzioni di rendering ratatui da `&App` a frame. | `app`, `ratatui` |
 | `main` | Setup e ripristino del terminale (anche nel panic hook), event loop su un canale che unisce tasti ed eventi del watcher, esecuzione di `open`. | tutto |
 
@@ -191,9 +212,9 @@ L'apertura in Sublime passa da una piccola astrazione (`Opener`), così che i te
 - **`store`:** su directory temporanea (`tempfile`): elenco e ordinamento dei progetti,
   conteggi, file e cartelle ignorati, creazione con collisioni, nomi di progetto non validi,
   ordinamento dei task.
-- **`app`:** sequenze di tasti → vista, selezione, modalità e azioni attese; mantenimento
+- **`app`:** sequenze di tasti → focus, selezione, modalità e azioni attese; mantenimento
   della selezione dopo il reload.
-- **`ui`:** rendering delle due viste con `ratatui::backend::TestBackend`.
+- **`ui`:** rendering dei tre pannelli con `ratatui::backend::TestBackend`.
 
 ## Prerequisiti
 

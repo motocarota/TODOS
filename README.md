@@ -61,9 +61,10 @@ TODOS_DIR=~/work-todos todos
 ```
 
 - **Progetti** (projects): each project with its `open/total` task count. `General` is always first.
-- **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`) with
-  completed ones at the bottom under `COMPLETATI`. Tags appear as `#tag`.
-- **Preview**: the raw content of the selected task file.
+- **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
+  the project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
+  `COMPLETATI`. Tags appear as `#tag`.
+- **Preview**: the raw content of the selected task or note file.
 
 ### Keys
 
@@ -74,10 +75,12 @@ TODOS_DIR=~/work-todos todos
 | `⏎` | On a project: open its tasks. On a task: open the file in Sublime Text |
 | `space` | Mark the task completed / not completed |
 | `p` | Cycle priority: MEDIUM → HIGH → LOW → MEDIUM |
-| `r` | Rename the selected task (changes `title:` only; the file name stays the same) |
+| `r` | Rename the selected task or note (changes `title:` only; the file name stays the same) |
 | `n` | New project (in the projects panel) or new task (elsewhere) |
 | `N` (shift-n) | New subtask of the selected task (tasks and preview panels) |
-| `d` | Move the project or task to the Trash (asks for `y` to confirm) |
+| `A` (shift-a) | New note in the selected project |
+| `a` | Show / hide notes (for this session only) |
+| `d` | Move the project, task or note to the Trash (asks for `y` to confirm) |
 | `c` | Show / hide completed tasks (for this session only) |
 | `q` | Quit |
 
@@ -134,3 +137,33 @@ that depend on a requirement are shown indented under it:
 - Dependencies never block completing a task.
 - `N` creates a subtask: a new task with `depends_on: ['<selected task file>']`, shown
   under the selected task. Otherwise `depends_on` is edited by hand.
+
+## Notes
+
+Notes are markdown files that don't need to be completed. They live in the `NOTES` subfolder
+of a project:
+
+```
+~/.TODOS/Gatto/
+  comprare-gatto.md
+  sfamare-gatto.md
+  NOTES/
+    razze-di-gatti.md
+```
+
+```markdown
+---
+title: Razze di gatti
+created: 2026-12-10
+tags: []
+---
+
+Free markdown body.
+```
+
+- Any non-hidden `.md` file directly inside `NOTES/` is a note. `title`, `created` and `tags`
+  work as for tasks. `completed`, `priority` and `depends_on` are ignored.
+- Notes are listed alphabetically by title. They don't count in a project's `open/total`.
+- `⏎`, `r` and `d` work on notes. `space`, `p` and `N` don't.
+- `A` creates the note file (and the `NOTES` folder if it doesn't exist). The file name comes
+  from the title, the same way as for tasks.

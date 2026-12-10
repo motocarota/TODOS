@@ -96,6 +96,7 @@ mod tests {
                 .iter()
                 .map(|d| PathBuf::from(format!("/p/{d}.md")))
                 .collect(),
+            note: false,
         }
     }
 

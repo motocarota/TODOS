@@ -17,7 +17,7 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Focus, InputKind, Mode};
-use crate::store::TaskEntry;
+use crate::store::{TaskEntry, NOTES_DIR};
 
 /// Colore del bordo del pannello che ha il focus.
 const FOCUS: Color = Color::Cyan;
@@ -134,13 +134,18 @@ fn render_tasks(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Preview;
+    // Per le note anche la cartella, così si vede che il file sta in `NOTES/`.
     let title = app
         .selected_task()
-        .and_then(|t| t.path.file_name())
-        .map_or_else(
-            || "Anteprima".to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        .and_then(|t| {
+            let name = t.path.file_name()?.to_string_lossy().into_owned();
+            Some(if t.note {
+                format!("{NOTES_DIR}/{name}")
+            } else {
+                name
+            })
+        })
+        .unwrap_or_else(|| "Anteprima".to_string());
     let block = panel(title, focused);
     let paragraph = match &app.preview {
         Some(text) => Paragraph::new(text.replace('\t', "    "))
@@ -151,7 +156,7 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, COMPLETATI) seguita dai suoi task.
+/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, NOTE, COMPLETATI) seguita dai suoi task.
 /// Il gruppo lo decidono solo i task di primo livello: quelli annidati seguono chi li richiede,
 /// rientrati di due spazi per livello.
 /// Restituisce anche la riga a cui corrisponde `app.task_sel`, che conta solo i task.
@@ -163,7 +168,9 @@ fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     for (i, row) in app.tasks.iter().enumerate() {
         let t = &row.task;
         if row.depth == 0 {
-            let group = if t.completed {
+            let group = if t.note {
+                "NOTE"
+            } else if t.completed {
                 "COMPLETATI"
             } else {
                 t.priority.label()
@@ -182,10 +189,10 @@ fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
 }
 
 fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
-    let mut spans = vec![
-        Span::raw("  ".repeat(depth)),
-        Span::raw(if t.completed { "[x] " } else { "[ ] " }),
-    ];
+    let mut spans = vec![Span::raw("  ".repeat(depth))];
+    if !t.note {
+        spans.push(Span::raw(if t.completed { "[x] " } else { "[ ] " }));
+    }
     if t.invalid {
         spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
     }
@@ -214,6 +221,7 @@ fn status_line(app: &App) -> Line<'static> {
                 InputKind::Project => "Nuovo progetto".to_string(),
                 InputKind::Task => "Nuovo task".to_string(),
                 InputKind::Subtask { title, .. } => format!("Nuovo sottotask di \"{title}\""),
+                InputKind::Note => "Nuova nota".to_string(),
                 InputKind::Rename { .. } => "Rinomina".to_string(),
             };
             let mut text = format!("{label}: {buffer}█");
@@ -237,14 +245,19 @@ fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     } else {
         "c nascondi completati"
     };
+    let notes = if app.hide_notes {
+        "a mostra note"
+    } else {
+        "a nascondi note"
+    };
     let text = match (&app.mode, app.focus) {
         (Mode::Input { .. }, _) => "⏎ conferma  esc annulla".to_string(),
         (Mode::Confirm { .. }, _) => "y conferma  qualsiasi altro tasto annulla".to_string(),
         (Mode::Normal, Focus::Projects) => {
-            format!("hjkl naviga  n nuovo progetto  d elimina  {completed}  q esci")
+            format!("hjkl naviga  n nuovo progetto  A nuova nota  d elimina  {completed}  {notes}  q esci")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  d elimina  {completed}  q esci"
+            "hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
         ),
         (Mode::Normal, Focus::Preview) => {
             "jk scorri  h indietro  ␣ completa  p priorità  r rinomina  ⏎ apri  d elimina  q esci".to_string()
@@ -530,6 +543,48 @@ mod tests {
         press(&mut app, &[Char('r')]);
         let s = screen(&app);
         assert!(s.contains("Rinomina: comprare le crocchette█"), "{s}");
+    }
+
+    #[test]
+    fn notes_have_their_own_group_without_checkbox() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/NOTES/razze.md"),
+            "---\ntitle: razze di gatti\ntags: [gatto]\n---\n",
+        );
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        let order = [
+            line_of(&s, "MEDIUM"),
+            line_of(&s, "  [ ] ⚠ rotto"),
+            line_of(&s, "NOTE"),
+            line_of(&s, "  razze di gatti  #gatto"),
+            line_of(&s, "COMPLETATI"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(!s.contains("] razze"), "{s}");
+        press(&mut app, &[Char('l'), Down, Down]);
+        let s = screen(&app);
+        assert!(s.contains("> razze di gatti"), "{s}");
+        assert!(s.contains("NOTES/razze.md"), "{s}");
+        press(&mut app, &[Char('a')]);
+        let s = screen(&app);
+        assert!(!s.contains("NOTE") && !s.contains("razze"), "{s}");
+        assert!(s.contains("a mostra note"), "{s}");
+    }
+
+    #[test]
+    fn note_prompt_and_help_list_a() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        assert!(
+            s.contains("A nuova nota") && s.contains("a nascondi note"),
+            "{s}"
+        );
+        press(&mut app, &[Char('A')]);
+        type_text(&mut app, "raz");
+        assert!(screen(&app).contains("Nuova nota: raz█"));
     }
 
     #[test]

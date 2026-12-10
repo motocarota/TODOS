@@ -10,6 +10,9 @@ use crate::task::{self, Parsed, Priority};
 
 pub const DEFAULT_PROJECT: &str = "General";
 
+/// Sottocartella di un progetto che contiene le note.
+pub const NOTES_DIR: &str = "NOTES";
+
 /// Come eliminare un file o una cartella. In produzione: Cestino di macOS.
 pub type Deleter = fn(&Path) -> Result<(), String>;
 
@@ -47,6 +50,8 @@ pub struct TaskEntry {
     pub invalid: bool,
     /// Task richiesti (`depends_on`): file esistenti nella stessa cartella del progetto.
     pub depends_on: Vec<PathBuf>,
+    /// Nota (file in `NOTES/`): niente spunta, priorità né requisiti.
+    pub note: bool,
 }
 
 pub struct Store {
@@ -91,11 +96,7 @@ impl Store {
     /// Task di un progetto: prima gli aperti per priorità (HIGH, MEDIUM, LOW), poi i completati;
     /// a parità, per `created` e poi per path.
     pub fn tasks(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
-        let mut out: Vec<TaskEntry> = visible_entries(project)?
-            .into_iter()
-            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md"))
-            .map(|p| load_task(&p))
-            .collect();
+        let mut out: Vec<TaskEntry> = md_files(project)?.iter().map(|p| load_task(p)).collect();
         out.sort_by_key(|t| {
             // Tra i completati la priorità non conta.
             let rank = if t.completed {
@@ -105,6 +106,18 @@ impl Store {
             };
             (t.completed, rank, t.created, t.path.clone())
         });
+        Ok(out)
+    }
+
+    /// Note di un progetto (`<progetto>/NOTES/*.md`), in ordine alfabetico di titolo senza
+    /// distinzione di maiuscole, poi per path. Se la cartella `NOTES` non esiste non ci sono note.
+    pub fn notes(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
+        let dir = project.join(NOTES_DIR);
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<TaskEntry> = md_files(&dir)?.iter().map(|p| load_note(p)).collect();
+        out.sort_by_key(|n| (n.title.to_lowercase(), n.path.clone()));
         Ok(out)
     }
 
@@ -138,27 +151,23 @@ impl Store {
             .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
         let parent_name = parent.map(file_name);
         let content = task::render_new(title, today, parent_name.as_deref());
-        let mut n: u32 = 1;
-        loop {
-            let name = if n == 1 {
-                format!("{slug}.md")
-            } else {
-                format!("{slug}-{n}.md")
-            };
-            let path = project.join(name);
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    file.write_all(content.as_bytes()).map_err(io_err(&path))?;
-                    return Ok(path);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => return Err(io_err(&path)(e)),
-            }
-        }
+        create_unique(project, &slug, &content)
+    }
+
+    /// Crea `<progetto>/NOTES/<slug>.md` (creando `NOTES` se manca), con gli stessi nomi di
+    /// `create_task` e un frontmatter senza `completed:`.
+    pub fn create_note(
+        &self,
+        project: &Path,
+        title: &str,
+        today: NaiveDate,
+    ) -> Result<PathBuf, StoreError> {
+        let title = title.trim();
+        let slug = task::slugify(title)
+            .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
+        let dir = project.join(NOTES_DIR);
+        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        create_unique(&dir, &slug, &task::render_note(title, today))
     }
 
     /// Spunta (`done = true`, `completed: <today>`) o toglie la spunta, con scrittura atomica.
@@ -219,6 +228,31 @@ impl Store {
     }
 }
 
+/// Scrive `content` in `<dir>/<slug>.md`, o `-2`, `-3`, … se il nome è già preso.
+fn create_unique(dir: &Path, slug: &str, content: &str) -> Result<PathBuf, StoreError> {
+    let mut n: u32 = 1;
+    loop {
+        let name = if n == 1 {
+            format!("{slug}.md")
+        } else {
+            format!("{slug}-{n}.md")
+        };
+        let path = dir.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(content.as_bytes()).map_err(io_err(&path))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(io_err(&path)(e)),
+        }
+    }
+}
+
 fn trash_delete(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| e.to_string())
 }
@@ -252,6 +286,14 @@ fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
         }
     }
     Ok(out)
+}
+
+/// File `.md` visibili direttamente dentro `dir` (le sottocartelle non contano).
+fn md_files(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    Ok(visible_entries(dir)?
+        .into_iter()
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md"))
+        .collect())
 }
 
 fn file_name(path: &Path) -> String {
@@ -291,6 +333,7 @@ fn load_task(path: &Path) -> TaskEntry {
             priority: m.priority,
             invalid: false,
             depends_on: resolve_deps(&path, &m.depends_on),
+            note: false,
             path,
         },
         Parsed::Invalid => TaskEntry {
@@ -301,8 +344,20 @@ fn load_task(path: &Path) -> TaskEntry {
             priority: Priority::Medium,
             invalid: true,
             depends_on: Vec::new(),
+            note: false,
             path,
         },
+    }
+}
+
+/// Una nota si legge come un task, ma `completed`, `priority` e `depends_on` non contano.
+fn load_note(path: &Path) -> TaskEntry {
+    TaskEntry {
+        completed: false,
+        priority: Priority::Medium,
+        depends_on: Vec::new(),
+        note: true,
+        ..load_task(path)
     }
 }
 
@@ -665,6 +720,53 @@ mod tests {
         assert!(matches!(
             store.set_title(&rotto, "x"),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
+        ));
+    }
+
+    #[test]
+    fn notes_are_read_from_notes_folder_and_not_counted_as_tasks() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let general = root.join("General");
+        write(
+            &general.join("NOTES/zeta.md"),
+            "---\ntitle: Zeta\ncompleted: 2026-01-01\npriority: high\ntags: [gatto]\n---\n",
+        );
+        write(&general.join("NOTES/alfa.md"), "solo testo\n");
+        write(&general.join("NOTES/.nascosta.md"), "x");
+        write(&general.join("NOTES/altro.txt"), "x");
+        let store = test_store(root);
+        let notes = store.notes(&general).unwrap();
+        assert_eq!(titles(&notes), vec!["alfa", "Zeta"]);
+        assert!(notes.iter().all(|n| n.note && !n.completed));
+        assert_eq!(notes[1].priority, Priority::Medium);
+        assert_eq!(notes[1].tags, vec!["gatto".to_string()]);
+        assert!(store.tasks(&general).unwrap().iter().all(|t| !t.note));
+        assert_eq!(store.projects().unwrap()[0].total, 3);
+        assert!(store.notes(&root.join("Spesa")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_note_makes_notes_folder_and_avoids_collisions() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let spesa = dir.path().join("Spesa");
+        let first = store
+            .create_note(&spesa, " Razze di gatti ", today())
+            .unwrap();
+        let second = store
+            .create_note(&spesa, "razze di gatti", today())
+            .unwrap();
+        assert_eq!(first, spesa.join("NOTES/razze-di-gatti.md"));
+        assert_eq!(second, spesa.join("NOTES/razze-di-gatti-2.md"));
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            "---\ntitle: Razze di gatti\ncreated: 2026-12-10\ntags: []\n---\n"
+        );
+        assert_eq!(store.notes(&spesa).unwrap().len(), 2);
+        assert!(matches!(
+            store.create_note(&spesa, " !! ", today()),
+            Err(StoreError::InvalidName(_))
         ));
     }
 

@@ -34,7 +34,10 @@ sottocartelle dentro un progetto, editor configurabile, impacchettamento `.app`.
 
 - **Progetto** = ogni cartella non nascosta direttamente sotto `~/.TODOS`.
 - **Task** = ogni file `*.md` non nascosto direttamente dentro la cartella di un progetto.
-  Le sottocartelle e gli altri file vengono ignorati.
+  Le sottocartelle (tranne `NOTES`) e gli altri file vengono ignorati.
+- **Nota** = ogni file `*.md` non nascosto direttamente dentro `<progetto>/NOTES/`. Ha lo stesso
+  formato di un task, ma non si completa: `completed`, `priority` e `depends_on` vengono ignorati.
+  Le note non contano nei conteggi `aperti/totali` dei progetti.
 - Al primo avvio vengono create `~/.TODOS` e `~/.TODOS/General`, se mancano.
 
 ### Formato del task
@@ -94,6 +97,8 @@ di chiusura. Altrimenti l'intero file è corpo.
   i `-` iniziali e finali. Se lo slug è vuoto, il titolo viene rifiutato. Se il file esiste
   già, si aggiunge `-2`, `-3`, … Il file contiene il frontmatter con `title` (titolo
   originale), `created` (oggi), `completed` vuoto, `tags: []` e nessun corpo.
+- **Nota (tasto `A`):** stesso slug e stesse regole dei task, nella cartella `<progetto>/NOTES/`,
+  creata se manca. Il frontmatter ha `title`, `created` e `tags: []`, senza `completed:`.
 - **Progetto:** il nome della cartella è il testo inserito, dopo il trim. Vengono rifiutati
   i nomi vuoti, quelli che contengono `/`, quelli che iniziano con `.` e quelli già esistenti.
 
@@ -135,6 +140,10 @@ riga di aiuto con i tasti del pannello attivo.
 - Ogni pannello mostra sempre la selezione (`> `), ma è in negativo solo dove c'è il focus.
 - `c` mostra o nasconde i completati, da qualunque pannello. Vale solo per la sessione; all'avvio
   i completati sono visibili.
+- `a` mostra o nasconde le note, da qualunque pannello, con le stesse regole di `c`. All'avvio le
+  note sono visibili.
+- `A` (shift-a) apre l'input inline `Nuova nota:`, da qualunque pannello, e crea una nota nel progetto
+  selezionato. La selezione va sulla nuova nota; se le note erano nascoste tornano visibili.
 - `q` esce.
 
 ### Pannello Progetti
@@ -154,6 +163,10 @@ Il titolo del pannello è il nome del progetto selezionato.
   I completati vanno tutti in fondo, sotto `COMPLETATI`, qualunque sia la loro priorità. Dentro ogni
   gruppo l'ordine è per `created` crescente, poi per nome del file. I gruppi vuoti non compaiono e le
   intestazioni non si possono selezionare.
+- Le note del progetto stanno sotto l'intestazione `NOTE`, tra i task aperti e `COMPLETATI` (in fondo
+  se i completati sono nascosti), in ordine alfabetico di titolo. Non hanno la casella `[ ]`, non si
+  annidano e non hanno sottotask. `spazio`, `p` e `N` su una nota non fanno nulla e la riga di stato
+  spiega perché; `r`, `⏎` e `d` funzionano come sui task.
 - I tag compaiono come `#tag` dopo il titolo, solo in visualizzazione.
 - **Requisiti (`depends_on`):** un task che richiede un altro task visibile non compare al livello
   principale ma annidato sotto ognuno dei suoi requisiti (anche più volte), rientrato di due spazi
@@ -185,7 +198,7 @@ Il titolo del pannello è il nome del progetto selezionato.
 
 ### Pannello Anteprima
 
-- Il titolo è il nome del file. Il contenuto è il file grezzo, frontmatter incluso, con a capo
+- Il titolo è il nome del file (`NOTES/<file>` per le note). Il contenuto è il file grezzo, frontmatter incluso, con a capo
   automatico. I byte non UTF-8 compaiono come `�`.
 - Lo scroll riparte da zero quando cambia il task selezionato.
 - `spazio`, `p`, `r`, `⏎`, `n`, `N` e `d` agiscono sul task mostrato, come nel pannello Task. Dopo la spunta

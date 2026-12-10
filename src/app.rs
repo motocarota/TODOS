@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::store::{ProjectSummary, Store, TaskEntry};
+use crate::store::{ProjectSummary, Store, StoreError, TaskEntry};
 use crate::tree::{self, TaskRow};
 
 const INVALID_YAML: &str =
     "⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app";
+const NOTE_NOT_TASK: &str = "Le note non si completano e non hanno priorità né sottotask";
 
 /// Apre un file in un editor esterno. In produzione: Sublime Text.
 pub trait Opener {
@@ -33,6 +34,8 @@ pub enum InputKind {
         parent: PathBuf,
         title: String,
     },
+    /// Nota (`A`): file nella sottocartella `NOTES` del progetto.
+    Note,
     /// Rinomina (`r`) il task nel file `path`: cambia solo `title:`, non il nome del file.
     Rename {
         path: PathBuf,
@@ -56,6 +59,7 @@ pub struct App {
     pub project_sel: usize,
     /// Righe del pannello task: i task visibili (già filtrati se `hide_completed`) ad albero,
     /// con i requisiti annidati sotto chi li richiede. Un task può comparire più volte.
+    /// Le note (se non `hide_notes`) stanno a livello 0 tra i task aperti e i completati.
     pub tasks: Vec<TaskRow>,
     pub task_sel: usize,
     /// Contenuto grezzo del task selezionato; `None` se non c'è nessun task.
@@ -64,6 +68,7 @@ pub struct App {
     pub preview_scroll: u16,
     preview_path: Option<PathBuf>,
     pub hide_completed: bool,
+    pub hide_notes: bool,
     pub status: Option<String>,
     pub should_quit: bool,
 }
@@ -84,6 +89,7 @@ impl App {
             preview_scroll: 0,
             preview_path: None,
             hide_completed: false,
+            hide_notes: false,
             status: None,
             should_quit: false,
         };
@@ -143,6 +149,16 @@ impl App {
                 self.hide_completed = !self.hide_completed;
                 self.reload();
             }
+            (_, Char('a')) => {
+                self.hide_notes = !self.hide_notes;
+                self.reload();
+            }
+            (_, Char('A')) if self.selected_project().is_some() => {
+                self.mode = Mode::Input {
+                    kind: InputKind::Note,
+                    buffer: String::new(),
+                };
+            }
             (focus, Char('n')) => {
                 let kind = if focus == Focus::Projects {
                     InputKind::Project
@@ -155,7 +171,9 @@ impl App {
                 };
             }
             (Focus::Tasks | Focus::Preview, Char('N')) => {
-                if let Some(t) = self.selected_task() {
+                if self.selected_task().is_some_and(|t| t.note) {
+                    self.status = Some(NOTE_NOT_TASK.into());
+                } else if let Some(t) = self.selected_task() {
                     self.mode = Mode::Input {
                         kind: InputKind::Subtask {
                             parent: t.path.clone(),
@@ -225,6 +243,17 @@ impl App {
                 self.store
                     .create_task(&project, &buffer, (self.clock)(), parent)
                     .map(|t| (Some(project), Some(t)))
+            }
+            InputKind::Note => {
+                let Some(project) = self.selected_project().map(|p| p.path.clone()) else {
+                    return;
+                };
+                let created = self.store.create_note(&project, &buffer, (self.clock)());
+                if created.is_ok() {
+                    // La nota appena creata deve vedersi, anche se le note erano nascoste.
+                    self.hide_notes = false;
+                }
+                created.map(|n| (Some(project), Some(n)))
             }
             InputKind::Rename { path } => {
                 let project = self.selected_project().map(|p| p.path.clone());
@@ -321,6 +350,10 @@ impl App {
         let Some(t) = self.selected_task() else {
             return;
         };
+        if t.note {
+            self.status = Some(NOTE_NOT_TASK.into());
+            return;
+        }
         if t.invalid {
             self.status = Some(INVALID_YAML.into());
             return;
@@ -341,6 +374,10 @@ impl App {
         let Some(t) = self.selected_task() else {
             return;
         };
+        if t.note {
+            self.status = Some(NOTE_NOT_TASK.into());
+            return;
+        }
         if t.invalid {
             self.status = Some(INVALID_YAML.into());
             return;
@@ -373,24 +410,42 @@ impl App {
         self.load_tasks(task, self.task_sel);
     }
 
-    /// Carica i task del progetto selezionato e poi l'anteprima.
+    /// Carica task e note del progetto selezionato e poi l'anteprima.
     fn load_tasks(&mut self, task: Option<PathBuf>, index: usize) {
-        self.tasks = match self.selected_project().map(|p| self.store.tasks(&p.path)) {
+        self.tasks = match self.selected_project().map(|p| p.path.clone()) {
             None => Vec::new(),
-            Some(Ok(mut tasks)) => {
-                if self.hide_completed {
-                    tasks.retain(|t| !t.completed);
+            Some(project) => match self.project_rows(&project) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    self.status = Some(e.to_string());
+                    Vec::new()
                 }
-                tree::nest(tasks)
-            }
-            Some(Err(e)) => {
-                self.status = Some(e.to_string());
-                Vec::new()
-            }
+            },
         };
         let found = task.and_then(|path| self.tasks.iter().position(|r| r.task.path == path));
         self.task_sel = found.unwrap_or_else(|| nearest(index, self.tasks.len()));
         self.load_preview();
+    }
+
+    /// Task ad albero, poi le note subito prima del primo task completato di livello 0.
+    fn project_rows(&self, project: &Path) -> Result<Vec<TaskRow>, StoreError> {
+        let mut tasks = self.store.tasks(project)?;
+        if self.hide_completed {
+            tasks.retain(|t| !t.completed);
+        }
+        let mut rows = tree::nest(tasks);
+        if !self.hide_notes {
+            let at = rows
+                .iter()
+                .position(|r| r.depth == 0 && r.task.completed)
+                .unwrap_or(rows.len());
+            let notes = self.store.notes(project)?;
+            rows.splice(
+                at..at,
+                notes.into_iter().map(|task| TaskRow { task, depth: 0 }),
+            );
+        }
+        Ok(rows)
     }
 
     /// Rilegge il file del task selezionato. Lo scroll riparte da zero solo se il task è cambiato.
@@ -1132,6 +1187,104 @@ mod tests {
             fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(),
             before
         );
+    }
+
+    // --- Note ---
+
+    fn with_note(root: &Path) -> PathBuf {
+        let note = root.join("General/NOTES/razze.md");
+        write(&note, "---\ntitle: razze di gatti\n---\nsiamese\n");
+        note
+    }
+
+    #[test]
+    fn notes_sit_between_open_and_completed_and_a_toggles_them() {
+        let dir = fixture_root();
+        let note = with_note(dir.path());
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        assert_eq!(
+            task_titles(&app),
+            vec![
+                "comprare le crocchette",
+                "rotto",
+                "razze di gatti",
+                "comprare un gatto"
+            ]
+        );
+        assert!(app.tasks[2].task.note);
+        press(&mut app, &[Down, Down]);
+        assert!(app.preview.as_deref().unwrap().contains("siamese"));
+        press(&mut app, &[Char('a')]);
+        assert!(app.hide_notes);
+        assert_eq!(
+            task_titles(&app),
+            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
+        );
+        press(&mut app, &[Char('a')]);
+        assert_eq!(app.tasks.len(), 4);
+        // Con i completati nascosti le note restano in fondo.
+        press(&mut app, &[Char('c')]);
+        assert_eq!(app.tasks.last().unwrap().task.path, note);
+        assert_eq!(app.projects[0].total, 3, "le note non contano come task");
+    }
+
+    #[test]
+    fn shift_a_creates_note_in_notes_folder_and_shows_it() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('a'), Char('A')]);
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Note,
+                buffer: String::new()
+            }
+        );
+        type_text(&mut app, "Razze di gatti");
+        press(&mut app, &[Enter]);
+        let note = dir.path().join("General/NOTES/razze-di-gatti.md");
+        assert!(!fs::read_to_string(&note).unwrap().contains("completed"));
+        assert!(!app.hide_notes, "la nuova nota si vede");
+        assert_eq!(app.selected_task().unwrap().path, note);
+        assert_eq!(app.focus, Focus::Projects);
+        assert_eq!(app.projects[0].total, 3);
+    }
+
+    #[test]
+    fn space_p_and_shift_n_on_a_note_explain_and_keep_file() {
+        let dir = fixture_root();
+        let note = with_note(dir.path());
+        let before = fs::read_to_string(&note).unwrap();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Down]);
+        for key in [Char(' '), Char('p'), Char('N')] {
+            press(&mut app, &[key]);
+            assert_eq!(app.mode, Mode::Normal);
+            assert_eq!(app.status.as_deref(), Some(NOTE_NOT_TASK), "{key:?}");
+        }
+        assert_eq!(fs::read_to_string(&note).unwrap(), before);
+    }
+
+    #[test]
+    fn notes_can_be_renamed_opened_and_deleted() {
+        let dir = fixture_root();
+        let note = with_note(dir.path());
+        let opener = RecordingOpener::default();
+        let opened = opener.0.clone();
+        let mut app = open_general(dir.path(), opener);
+        press(&mut app, &[Down, Down, Char('r')]);
+        press(&mut app, &[Backspace; 8]);
+        type_text(&mut app, "dei gatti");
+        press(&mut app, &[Enter]);
+        assert!(fs::read_to_string(&note)
+            .unwrap()
+            .contains("title: razze dei gatti\n"));
+        assert_eq!(app.selected_task().unwrap().path, note);
+        press(&mut app, &[Enter]);
+        assert_eq!(*opened.borrow(), vec![note.clone()]);
+        press(&mut app, &[Char('d'), Char('y')]);
+        assert!(!note.exists());
+        assert_eq!(app.tasks.len(), 3);
     }
 
     #[test]

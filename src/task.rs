@@ -213,6 +213,16 @@ pub fn render_new(title: &str, created: NaiveDate, parent: Option<&str>) -> Stri
     render_frontmatter(title, created, None, parent, "\n")
 }
 
+/// Contenuto di una nota appena creata: come un task, ma senza `completed:` perché una nota
+/// non si completa.
+pub fn render_note(title: &str, created: NaiveDate) -> String {
+    format!(
+        "---\ntitle: {}\ncreated: {}\ntags: []\n---\n",
+        yaml_scalar(title),
+        created.format("%Y-%m-%d")
+    )
+}
+
 fn render_frontmatter(
     title: &str,
     created: NaiveDate,
@@ -490,6 +500,16 @@ mod tests {
             assert_eq!(m.created, Some(d(2026, 12, 10)));
             assert!(!m.completed);
         }
+    }
+
+    #[test]
+    fn render_note_has_no_completed_line() {
+        assert_eq!(
+            render_note("Razze di gatti", d(2026, 12, 10)),
+            "---\ntitle: Razze di gatti\ncreated: 2026-12-10\ntags: []\n---\n"
+        );
+        let m = valid(&render_note("nota: con due punti", d(2026, 12, 10)));
+        assert_eq!(m.title.as_deref(), Some("nota: con due punti"));
     }
 
     #[test]

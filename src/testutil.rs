@@ -1,10 +1,14 @@
 //! Fixture condivise dai test.
 
+use std::cell::RefCell;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use chrono::NaiveDate;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::{App, Opener};
 use crate::store::Store;
 
 pub fn today() -> NaiveDate {
@@ -45,4 +49,43 @@ pub fn fixture_root() -> tempfile::TempDir {
     write(&root.join("General/rotto.md"), "---\ntitle: [non chiuso\n---\n");
     write(&root.join("Spesa/latte.md"), "latte intero\n");
     dir
+}
+
+/// Registra i path aperti invece di lanciare Sublime.
+#[derive(Clone, Default)]
+pub struct RecordingOpener(pub Rc<RefCell<Vec<PathBuf>>>);
+
+impl Opener for RecordingOpener {
+    fn open(&self, path: &Path) -> Result<(), String> {
+        self.0.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+pub struct FailingOpener;
+
+impl Opener for FailingOpener {
+    fn open(&self, _: &Path) -> Result<(), String> {
+        Err("Impossibile aprire Sublime Text".into())
+    }
+}
+
+pub fn app_with(root: &Path, opener: impl Opener + 'static) -> App {
+    App::new(test_store(root), Box::new(opener), today)
+}
+
+pub fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+pub fn press(app: &mut App, codes: &[KeyCode]) {
+    for code in codes {
+        app.handle_key(key(*code));
+    }
+}
+
+pub fn type_text(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
 }

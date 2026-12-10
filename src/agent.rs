@@ -220,6 +220,14 @@ fn add_worktree(runner: &dyn Runner, job: &Job, cfg: &ProjectConfig) -> Result<(
     if let Some(dir) = job.worktree.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    // Un worktree la cui cartella è stata cancellata a mano resta registrato in git e
+    // blocca `worktree add`: `prune` lo dimentica (l'esito non conta).
+    runner.run(
+        "git",
+        &["worktree".into(), "prune".into()],
+        &cfg.repo,
+        &job.log,
+    )?;
     let wt = job.worktree.display().to_string();
     let mut new_branch: Vec<String> = vec![
         "worktree".into(),
@@ -259,8 +267,8 @@ mod tests {
 
     type Call = (String, Vec<String>, PathBuf);
 
-    /// Registra i comandi e il contenuto del task in quel momento; risponde con `results`
-    /// (poi `Ok(true)`).
+    /// Registra i comandi (tranne `git worktree prune`) e il contenuto del task in quel momento;
+    /// risponde con `results` (poi `Ok(true)`).
     struct FakeRunner {
         task: PathBuf,
         results: RefCell<VecDeque<Result<bool, String>>>,
@@ -287,6 +295,10 @@ mod tests {
             cwd: &Path,
             _log: &Path,
         ) -> Result<bool, String> {
+            // `worktree prune` è solo pulizia: lo copre il test con git vero.
+            if args == ["worktree", "prune"] {
+                return Ok(true);
+            }
             self.calls
                 .borrow_mut()
                 .push((program.into(), args.to_vec(), cwd.into()));
@@ -522,5 +534,60 @@ mod tests {
         expected.extend(strings(&BASE_TOOLS));
         expected.push("Bash(cargo:*)".into());
         assert_eq!(args, expected);
+    }
+
+    /// Git vero, Claude finto: per i casi in cui conta come si comporta git.
+    struct RealGit;
+
+    impl Runner for RealGit {
+        fn run(
+            &self,
+            program: &str,
+            args: &[String],
+            cwd: &Path,
+            log: &Path,
+        ) -> Result<bool, String> {
+            match program {
+                "git" => ProcessRunner.run(program, args, cwd, log),
+                _ => Ok(true),
+            }
+        }
+    }
+
+    #[test]
+    fn deleted_worktree_folder_is_recreated_on_rerun_with_real_git() {
+        let (_dir, paths, task, _fake_repo) = setup("sfamare-gatto.md");
+        let repo = paths.root.parent().unwrap().join("vero");
+        let git = |args: &[&str], cwd: &Path| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        fs::create_dir_all(&repo).unwrap();
+        git(&["init", "-q"], &repo);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"], &repo);
+        write(
+            &paths.root.join("Gatto/.project.yml"),
+            &format!("repo: '{}'\n", repo.display()),
+        );
+        let store = test_store(&paths.root);
+        assert_eq!(
+            run(&store, &paths, &task, &RealGit, today()),
+            Ok(Status::Review)
+        );
+        fs::remove_dir_all(worktree(&paths)).unwrap();
+        assert_eq!(
+            run(&store, &paths, &task, &RealGit, today()),
+            Ok(Status::Review),
+            "{}",
+            fs::read_to_string(paths.cache.join("logs/gatto-sfamare-gatto.log")).unwrap()
+        );
+        assert!(worktree(&paths).join(".git").exists());
     }
 }

@@ -90,6 +90,7 @@ mod tests {
             created: NaiveDate::from_ymd_opt(2026, 1, day).unwrap(),
             completed: false,
             tags: Vec::new(),
+            assigned: Vec::new(),
             priority: Priority::Medium,
             invalid: false,
             depends_on: deps

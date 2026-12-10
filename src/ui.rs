@@ -200,14 +200,14 @@ fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
         spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
     }
     spans.push(Span::raw(t.title.clone()));
-    if !t.tags.is_empty() {
+    let tags = t.tags.iter().map(|tag| (format!(" #{tag}"), Color::Cyan));
+    let assigned = t.assigned.iter().map(|a| (format!(" @{a}"), Color::Green));
+    let mut badges = tags.chain(assigned).peekable();
+    if badges.peek().is_some() {
         spans.push(Span::raw(" "));
     }
-    for tag in &t.tags {
-        spans.push(Span::styled(
-            format!(" #{tag}"),
-            Style::new().fg(Color::Cyan),
-        ));
+    for (text, color) in badges {
+        spans.push(Span::styled(text, Style::new().fg(color)));
     }
     let style = if t.completed {
         Style::new().fg(Color::DarkGray)
@@ -376,6 +376,31 @@ mod tests {
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
         assert!(!s.contains("LOW"), "i gruppi vuoti non compaiono:\n{s}");
+    }
+
+    #[test]
+    fn rows_show_assigned_with_at_prefix_after_tags() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/a.md"),
+            "---\ntitle: comprare le crocchette\ntags: [gatto]\nassigned: [pippo, pluto]\n---\n",
+        );
+        write(
+            &dir.path().join("General/solo.md"),
+            "---\ntitle: solo\nassigned: pippo\n---\n",
+        );
+        write(
+            &dir.path().join("General/NOTES/n.md"),
+            "---\ntitle: nota\nassigned: [pluto]\n---\n",
+        );
+        let app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        assert!(
+            s.contains("[ ] comprare le crocchette  #gatto @pippo @pluto"),
+            "{s}"
+        );
+        assert!(s.contains("[ ] solo  @pippo"), "{s}");
+        assert!(s.contains("  nota  @pluto"), "{s}");
     }
 
     #[test]

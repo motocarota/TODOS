@@ -51,6 +51,8 @@ pub struct TaskEntry {
     pub created: NaiveDate,
     pub completed: bool,
     pub tags: Vec<String>,
+    /// Assegnatari (`assigned:`), mostrati come `@nome`.
+    pub assigned: Vec<String>,
     pub priority: Priority,
     /// Frontmatter illeggibile: mostrato con ⚠, spunta disabilitata.
     pub invalid: bool,
@@ -485,6 +487,7 @@ fn load_task(path: &Path) -> TaskEntry {
             created: m.created.unwrap_or(date),
             completed: m.completed,
             tags: m.tags,
+            assigned: m.assigned,
             priority: m.priority,
             invalid: false,
             depends_on: resolve_deps(&path, &m.depends_on),
@@ -497,6 +500,7 @@ fn load_task(path: &Path) -> TaskEntry {
             created: date,
             completed: false,
             tags: Vec::new(),
+            assigned: Vec::new(),
             priority: Priority::Medium,
             invalid: true,
             depends_on: Vec::new(),

@@ -12,6 +12,8 @@ pub struct Meta {
     pub created: Option<NaiveDate>,
     pub completed: bool,
     pub tags: Vec<String>,
+    /// Assegnatari (`assigned:`), lista o testo separato da virgole come `tags`.
+    pub assigned: Vec<String>,
     pub priority: Priority,
     /// Nomi dei file (nello stesso progetto) dei task richiesti, così come scritti nel file.
     pub depends_on: Vec<String>,
@@ -189,6 +191,7 @@ fn meta_from_mapping(map: &Mapping) -> Meta {
             .and_then(|s| parse_date(&s)),
         completed: map.get("completed").is_some_and(is_truthy),
         tags: map.get("tags").map(string_list).unwrap_or_default(),
+        assigned: map.get("assigned").map(string_list).unwrap_or_default(),
         priority: map
             .get("priority")
             .and_then(scalar_to_string)
@@ -581,6 +584,7 @@ mod tests {
                 created: Some(d(2026, 12, 10)),
                 completed: true,
                 tags: vec!["dolci".into(), "sabato".into()],
+                assigned: vec![],
                 priority: Priority::Medium,
                 depends_on: vec![],
                 status: None,
@@ -898,6 +902,19 @@ mod tests {
             set_prio("---\ntitle: [x\n---\n", Priority::High),
             Err(EditError::InvalidFrontmatter)
         );
+    }
+
+    #[test]
+    fn parses_assigned_as_list_or_text() {
+        assert_eq!(
+            valid("---\nassigned: [pippo, AI]\n---\n").assigned,
+            vec!["pippo".to_string(), "AI".to_string()]
+        );
+        assert_eq!(
+            valid("---\nassigned: pippo, pluto\n---\n").assigned,
+            vec!["pippo".to_string(), "pluto".to_string()]
+        );
+        assert!(valid("---\nassigned:\n---\n").assigned.is_empty());
     }
 
     #[test]

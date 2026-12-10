@@ -64,7 +64,8 @@ TODOS_DIR=~/work-todos todos
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
   the AI groups (`IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then the
   project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
-  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#AI`).
+  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#AI`),
+  then whoever it is assigned to as `@name` (e.g. `@pippo`).
 - **Preview**: the raw content of the selected task or note file.
 
 ### Keys
@@ -112,6 +113,7 @@ Free markdown body.
 | `created` | date `YYYY-MM-DD` | file creation date |
 | `completed` | date `YYYY-MM-DD`, or empty | not completed (any non-empty value counts as completed) |
 | `tags` | list, or comma-separated text | no tags |
+| `assigned` | list, or comma-separated text; shown as `@name` | nobody |
 | `priority` | `high` / `medium` / `low` | `medium` |
 | `depends_on` (or `depends on`) | file names of tasks in the same project; `.md` is optional | no dependencies |
 | `status` | `working` / `review` / `failed` (set by the AI agent) | no status |

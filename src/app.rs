@@ -259,7 +259,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{app_with, fixture_root, press, type_text, RecordingOpener};
+    use crate::testutil::{app_with, fixture_root, press, type_text, FailingOpener, RecordingOpener};
     use ratatui::crossterm::event::{KeyCode::*, KeyModifiers};
     use std::fs;
 
@@ -357,5 +357,154 @@ mod tests {
         app.reload();
         assert_eq!(app.mode, Mode::Input { kind: InputKind::Task, buffer: "torta".into() });
         assert_eq!(app.tasks.len(), 4);
+    }
+
+    fn task_titles(app: &App) -> Vec<&str> {
+        app.tasks.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    /// Apre General: [crocchette (aperto), rotto (⚠), gatto (completato)].
+    fn open_general(root: &std::path::Path, opener: impl Opener + 'static) -> App {
+        let mut app = app_with(root, opener);
+        press(&mut app, &[Enter]);
+        app
+    }
+
+    #[test]
+    fn space_toggles_and_cursor_stays_on_row() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char(' ')]);
+        let a = fs::read_to_string(dir.path().join("General/a.md")).unwrap();
+        assert!(a.contains("completed: 2026-12-10\n"));
+        assert_eq!(task_titles(&app), vec!["rotto", "comprare le crocchette", "comprare un gatto"]);
+        assert_eq!(app.selected, 0);
+        press(&mut app, &[Down, Char(' ')]);
+        assert!(!app.tasks.iter().find(|t| t.title == "comprare le crocchette").unwrap().completed);
+    }
+
+    #[test]
+    fn space_on_invalid_task_explains_and_keeps_file() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        let before = fs::read_to_string(dir.path().join("General/rotto.md")).unwrap();
+        press(&mut app, &[Down, Char(' ')]);
+        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
+        assert_eq!(fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(), before);
+    }
+
+    #[test]
+    fn status_clears_on_next_key() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Char(' ')]);
+        assert!(app.status.is_some());
+        press(&mut app, &[Up]);
+        assert_eq!(app.status, None);
+    }
+
+    #[test]
+    fn enter_on_task_opens_it() {
+        let dir = fixture_root();
+        let opener = RecordingOpener::default();
+        let opened = opener.0.clone();
+        let mut app = open_general(dir.path(), opener);
+        press(&mut app, &[Enter]);
+        assert_eq!(*opened.borrow(), vec![dir.path().join("General/a.md")]);
+        assert!(matches!(app.view, View::Tasks { .. }));
+    }
+
+    #[test]
+    fn opener_failure_shows_status() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), FailingOpener);
+        press(&mut app, &[Enter]);
+        assert_eq!(app.status.as_deref(), Some("Impossibile aprire Sublime Text"));
+    }
+
+    #[test]
+    fn n_creates_task_and_selects_it() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
+        type_text(&mut app, "Torta margherita");
+        press(&mut app, &[Backspace]);
+        type_text(&mut app, "a");
+        press(&mut app, &[Enter]);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(dir.path().join("General/torta-margherita.md").is_file());
+        assert_eq!(app.tasks[app.selected].title, "Torta margherita");
+    }
+
+    #[test]
+    fn n_creates_project_and_selects_it() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
+        type_text(&mut app, "DNNR");
+        press(&mut app, &[Enter]);
+        assert_eq!(app.projects[app.selected].name, "DNNR");
+    }
+
+    #[test]
+    fn invalid_name_keeps_input_open_with_error() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
+        type_text(&mut app, "Spesa");
+        press(&mut app, &[Enter]);
+        assert_eq!(app.mode, Mode::Input { kind: InputKind::Project, buffer: "Spesa".into() });
+        assert!(app.status.as_deref().unwrap().contains("esiste già"));
+    }
+
+    #[test]
+    fn esc_cancels_input() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
+        type_text(&mut app, "abc");
+        press(&mut app, &[Esc]);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.projects.len(), 2);
+    }
+
+    #[test]
+    fn delete_requires_confirmation() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Down, Char('d')]);
+        assert_eq!(
+            app.mode,
+            Mode::Confirm {
+                target: dir.path().join("Spesa"),
+                prompt: "Spostare \"Spesa\" e 1 task nel Cestino?".into()
+            }
+        );
+        press(&mut app, &[Char('n')]);
+        assert_eq!(app.status.as_deref(), Some("Annullato"));
+        assert!(dir.path().join("Spesa").exists());
+        press(&mut app, &[Char('d'), Char('y')]);
+        assert!(!dir.path().join("Spesa").exists());
+        assert_eq!(project_names(&app), vec!["General"]);
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn delete_task() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('d'), Char('y')]);
+        assert!(!dir.path().join("General/a.md").exists());
+        assert_eq!(app.tasks.len(), 2);
+    }
+
+    #[test]
+    fn h_hides_and_shows_completed() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('h')]);
+        assert_eq!(task_titles(&app), vec!["comprare le crocchette", "rotto"]);
+        press(&mut app, &[Char('h')]);
+        assert_eq!(app.tasks.len(), 3);
     }
 }

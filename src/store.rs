@@ -69,8 +69,6 @@ pub enum Group {
     High,
     Medium,
     Low,
-    /// Tag AI, nessuno stato: in attesa di un agente.
-    AiQueue,
     /// `status: working`.
     AiWorking,
     /// `status: review` o `failed`: tocca all'umano.
@@ -84,7 +82,6 @@ impl Group {
             Self::High => "HIGH",
             Self::Medium => "MEDIUM",
             Self::Low => "LOW",
-            Self::AiQueue => "CODA AI",
             Self::AiWorking => "IN LAVORAZIONE",
             Self::Review => "DA TESTARE",
             Self::Completed => "COMPLETATI",
@@ -98,7 +95,7 @@ impl TaskEntry {
         self.tags.iter().any(|t| t.eq_ignore_ascii_case(AI_TAG))
     }
 
-    /// `completed` vince su `status`, che vince sul tag AI, che vince sulla priorità.
+    /// `completed` vince su `status`, che vince sulla priorità. Il tag AI non sposta il task.
     pub fn group(&self) -> Group {
         if self.completed {
             return Group::Completed;
@@ -106,7 +103,6 @@ impl TaskEntry {
         match self.status {
             Some(Status::Working) => Group::AiWorking,
             Some(Status::Review | Status::Failed) => Group::Review,
-            None if self.is_ai() => Group::AiQueue,
             None => match self.priority {
                 Priority::High => Group::High,
                 Priority::Medium => Group::Medium,
@@ -984,10 +980,10 @@ mod tests {
         assert_eq!(
             titles(&tasks),
             vec![
+                "coda",
                 "comprare le crocchette",
                 "rotto",
                 "basso",
-                "coda",
                 "lavoro",
                 "fallito",
                 "testare",
@@ -999,10 +995,10 @@ mod tests {
         assert_eq!(
             groups,
             vec![
+                Group::High,
                 Group::Medium,
                 Group::Medium,
                 Group::Low,
-                Group::AiQueue,
                 Group::AiWorking,
                 Group::Review,
                 Group::Review,
@@ -1011,7 +1007,10 @@ mod tests {
             ]
         );
         assert_eq!(tasks[4].status, Some(Status::Working));
-        assert!(tasks[3].is_ai() && !tasks[0].is_ai());
+        assert!(
+            tasks[0].is_ai() && !tasks[1].is_ai(),
+            "il tag AI non sposta il task"
+        );
     }
 
     #[test]

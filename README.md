@@ -62,9 +62,9 @@ TODOS_DIR=~/work-todos todos
 
 - **Progetti** (projects): each project with its `open/total` task count. `General` is always first.
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
-  the AI groups (`CODA AI`, `IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then
-  the project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
-  `COMPLETATI`. Tags appear as `#tag`.
+  the AI groups (`IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then the
+  project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
+  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#AI`).
 - **Preview**: the raw content of the selected task or note file.
 
 ### Keys
@@ -76,8 +76,7 @@ TODOS_DIR=~/work-todos todos
 | `⏎` | On a project: open its tasks. On a task: open the file in Sublime Text |
 | `space` | Mark the task completed / not completed |
 | `p` | Cycle priority: MEDIUM → HIGH → LOW → MEDIUM |
-| `x` | Add / remove the `AI` tag: queue the task for Claude |
-| `X` (shift-x) | Start Claude on the selected AI task (asks for `y` if it is already running) |
+| `x` | Add / remove the `AI` tag (the task stays in its group) |
 | `r` | Rename the selected task or note (changes `title:` only; the file name stays the same) |
 | `n` | New project (in the projects panel) or new task (elsewhere) |
 | `N` (shift-n) | New subtask of the selected task (tasks and preview panels) |
@@ -187,19 +186,17 @@ on your `PATH`.
    allowed_tools: ["Bash(cargo:*)"]  # optional: extra tools Claude may use without asking
    ```
 
-2. Press `x` on a task to tag it `AI`: it moves to `CODA AI`. Claude only works on tasks
-   with this tag.
-3. Press `X` to start Claude. The task moves to `IN LAVORAZIONE` (`⟳`). The app runs
-   `todos agent-run <task>` in the background, which keeps going if you quit the app.
-   Claude works in `~/.cache/todos/worktrees/<project>/<task>` on branch `ai/<task>` and
-   commits there. Only one agent runs on a task at a time: pressing `X` again while it runs
-   only shows a message.
+2. Press `x` on a task to tag it `AI` (shown as `#AI`). Claude only works on tasks with this
+   tag.
+3. Start Claude from a terminal with `todos agent-run <task file>`. The task moves to
+   `IN LAVORAZIONE` (`⟳`). Claude works in `~/.cache/todos/worktrees/<project>/<task>` on
+   branch `ai/<task>` and commits there. Only one agent runs on a task at a time.
 4. When Claude finishes, its final answer is appended to the task as a `## Report AI` section
    (what it did, what is missing, decisions taken) and the task moves to `DA TESTARE`. If the
    run fails, the task is marked `✗`. The log is in `~/.cache/todos/logs/<project>-<task>.log`.
 5. Review the branch, merge it yourself, then complete the task with `space`. To run Claude
-   again, press `X`. If a run was interrupted (for example by a reboot) the task stays in
-   `IN LAVORAZIONE`; `X` asks for `y` and starts it again.
+   again, run `todos agent-run` again; this also restarts a run that was interrupted (for
+   example by a reboot) and left the task in `IN LAVORAZIONE`.
 
 Claude only works on the task you started, and only inside its worktree:
 

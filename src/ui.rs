@@ -157,7 +157,7 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, CODA AI, IN LAVORAZIONE,
+/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, IN LAVORAZIONE,
 /// DA TESTARE, NOTE, COMPLETATI) seguita dai suoi task.
 /// Il gruppo lo decidono solo i task di primo livello: quelli annidati seguono chi li richiede,
 /// rientrati di due spazi per livello.
@@ -260,10 +260,10 @@ fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             format!("hjkl naviga  n nuovo progetto  A nuova nota  d elimina  {completed}  {notes}  q esci")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  x coda AI  X avvia Claude  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
+            "hjkl naviga  ␣ completa  p priorità  x tag AI  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
         ),
         (Mode::Normal, Focus::Preview) => {
-            "jk scorri  h indietro  ␣ completa  p priorità  x coda AI  X avvia Claude  r rinomina  ⏎ apri  d elimina  q esci".to_string()
+            "jk scorri  h indietro  ␣ completa  p priorità  x tag AI  r rinomina  ⏎ apri  d elimina  q esci".to_string()
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -616,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_groups_sit_before_notes_with_status_markers() {
+    fn ai_tag_is_shown_and_only_status_moves_tasks_into_ai_groups() {
         let dir = tempfile::tempdir().unwrap();
         let g = dir.path().join("General");
         write(
@@ -641,10 +641,10 @@ mod tests {
         press(&mut app, &[Char('l')]);
         let s = screen_sized(&app, 120, 60);
         let order = [
+            line_of(&s, "MEDIUM"),
+            line_of(&s, "[ ] coda  #AI"),
             line_of(&s, "LOW"),
             line_of(&s, "[ ] basso"),
-            line_of(&s, "CODA AI"),
-            line_of(&s, "[ ] coda  #AI"),
             line_of(&s, "IN LAVORAZIONE"),
             line_of(&s, "[ ] ⟳ lavoro  #AI"),
             line_of(&s, "DA TESTARE"),
@@ -653,8 +653,9 @@ mod tests {
             line_of(&s, "NOTE"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(!s.contains("CODA AI"), "{s}");
         assert!(
-            s.contains("x coda AI") && s.contains("X avvia Claude"),
+            s.contains("x tag AI") && !s.contains("avvia Claude"),
             "aiuto:\n{s}"
         );
     }

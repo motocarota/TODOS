@@ -1,7 +1,7 @@
 //! Il filesystem visto come dati: progetti = cartelle, task = file `.md`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDate};
@@ -95,6 +95,54 @@ impl Store {
         out.sort_by(|a, b| (a.completed, a.created, &a.path).cmp(&(b.completed, b.created, &b.path)));
         Ok(out)
     }
+
+    /// Crea `<root>/<nome>`. Rifiuta nomi vuoti, con `/`, che iniziano con `.` o già esistenti.
+    pub fn create_project(&self, name: &str) -> Result<PathBuf, StoreError> {
+        let name = name.trim();
+        if name.is_empty() || name.contains('/') || name.starts_with('.') {
+            return Err(StoreError::InvalidName(format!("Nome progetto non valido: {name:?}")));
+        }
+        let path = self.root.join(name);
+        if path.exists() {
+            return Err(StoreError::AlreadyExists(name.to_string()));
+        }
+        fs::create_dir(&path).map_err(io_err(&path))?;
+        Ok(path)
+    }
+
+    /// Crea `<progetto>/<slug>.md` (o `-2`, `-3`, … se esiste già) con il frontmatter iniziale.
+    pub fn create_task(&self, project: &Path, title: &str, today: NaiveDate) -> Result<PathBuf, StoreError> {
+        let title = title.trim();
+        let slug = task::slugify(title)
+            .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
+        let content = task::render_new(title, today);
+        let mut n: u32 = 1;
+        loop {
+            let name = if n == 1 { format!("{slug}.md") } else { format!("{slug}-{n}.md") };
+            let path = project.join(name);
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(content.as_bytes()).map_err(io_err(&path))?;
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(io_err(&path)(e)),
+            }
+        }
+    }
+
+    /// Spunta (`done = true`, `completed: <today>`) o toglie la spunta, con scrittura atomica.
+    pub fn set_completed(&self, path: &Path, done: bool, today: NaiveDate) -> Result<(), StoreError> {
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        let meta = fs::metadata(path).ok();
+        let updated = task::set_completed(&content, done.then_some(today), &file_stem(path), file_date(meta.as_ref()))?;
+        write_atomic(path, &updated)
+    }
+
+    /// Sposta nel Cestino (in produzione) un task o un intero progetto.
+    pub fn delete(&self, path: &Path) -> Result<(), StoreError> {
+        (self.deleter)(path).map_err(StoreError::Trash)
+    }
 }
 
 fn trash_delete(path: &Path) -> Result<(), String> {
@@ -103,6 +151,13 @@ fn trash_delete(path: &Path) -> Result<(), String> {
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     move |source| StoreError::Io { path: path.to_path_buf(), source }
+}
+
+/// Scrive in `.<nome>.tmp` (nascosto, quindi ignorato dall'elenco) e poi fa `rename` sopra l'originale.
+fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
+    let tmp = path.with_file_name(format!(".{}.tmp", file_name(path)));
+    fs::write(&tmp, contents).map_err(io_err(&tmp))?;
+    fs::rename(&tmp, path).map_err(io_err(path))
 }
 
 /// Voci di una cartella, esclusi i nomi che iniziano con `.`.
@@ -164,7 +219,7 @@ fn load_task(path: &Path) -> TaskEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{fixture_root, test_store, write};
+    use crate::testutil::{fixture_root, test_store, today, write};
     use chrono::Local;
 
     fn titles(tasks: &[TaskEntry]) -> Vec<&str> {
@@ -235,5 +290,86 @@ mod tests {
         fs::write(general.join("binario.md"), [0xff, 0xfe, 0x00]).unwrap();
         let tasks = test_store(dir.path()).tasks(&general).unwrap();
         assert!(tasks.iter().any(|t| t.title == "binario" && t.invalid));
+    }
+
+    #[test]
+    fn create_project_trims_and_validates() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let path = store.create_project("  DNNR ").unwrap();
+        assert_eq!(path, dir.path().join("DNNR"));
+        assert!(path.is_dir());
+        for bad in ["", "   ", "a/b", ".nascosto"] {
+            assert!(matches!(store.create_project(bad), Err(StoreError::InvalidName(_))), "{bad:?}");
+        }
+        assert!(matches!(store.create_project("DNNR"), Err(StoreError::AlreadyExists(_))));
+    }
+
+    #[test]
+    fn create_task_uses_slug_and_avoids_collisions() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let general = dir.path().join("General");
+        let first = store.create_task(&general, " Torta Margherita ", today()).unwrap();
+        let second = store.create_task(&general, "torta margherita!", today()).unwrap();
+        let third = store.create_task(&general, "Torta margherita", today()).unwrap();
+        assert_eq!(first, general.join("torta-margherita.md"));
+        assert_eq!(second, general.join("torta-margherita-2.md"));
+        assert_eq!(third, general.join("torta-margherita-3.md"));
+        let task = store.tasks(&general).unwrap().into_iter().find(|t| t.path == first).unwrap();
+        assert_eq!(task.title, "Torta Margherita");
+        assert_eq!(task.created, today());
+        assert!(!task.completed);
+        assert!(matches!(store.create_task(&general, " !! ", today()), Err(StoreError::InvalidName(_))));
+    }
+
+    #[test]
+    fn set_completed_round_trips_on_disk() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        store.set_completed(&a, true, today()).unwrap();
+        assert!(fs::read_to_string(&a).unwrap().contains("completed: 2026-12-10\n"));
+        store.set_completed(&a, false, today()).unwrap();
+        assert!(fs::read_to_string(&a).unwrap().contains("completed:\ntags"));
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join("General"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn set_completed_adds_frontmatter_and_keeps_body() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let latte = dir.path().join("Spesa/latte.md");
+        store.set_completed(&latte, true, today()).unwrap();
+        let content = fs::read_to_string(&latte).unwrap();
+        assert!(content.starts_with("---\ntitle: latte\ncreated: "));
+        assert!(content.contains("completed: 2026-12-10\n"));
+        assert!(content.ends_with("---\nlatte intero\n"));
+    }
+
+    #[test]
+    fn set_completed_refuses_invalid_yaml_and_leaves_file_alone() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let rotto = dir.path().join("General/rotto.md");
+        let before = fs::read_to_string(&rotto).unwrap();
+        let err = store.set_completed(&rotto, true, today()).unwrap_err();
+        assert!(matches!(err, StoreError::Edit(task::EditError::InvalidFrontmatter)));
+        assert_eq!(fs::read_to_string(&rotto).unwrap(), before);
+    }
+
+    #[test]
+    fn delete_uses_the_deleter() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        store.delete(&dir.path().join("General/a.md")).unwrap();
+        store.delete(&dir.path().join("Spesa")).unwrap();
+        assert!(!dir.path().join("General/a.md").exists());
+        assert!(!dir.path().join("Spesa").exists());
     }
 }

@@ -45,17 +45,25 @@ fn is_fence(line: &str) -> bool {
     line.trim_end() == "---"
 }
 
+const BOM: char = '\u{feff}';
+
+/// Lunghezza in byte del BOM UTF-8 iniziale (0 se assente).
+fn bom_len(content: &str) -> usize {
+    if content.starts_with(BOM) { BOM.len_utf8() } else { 0 }
+}
+
 fn locate_frontmatter(content: &str) -> Option<Frontmatter> {
-    let mut lines = lines_with_offsets(content);
+    let skip = bom_len(content);
+    let mut lines = lines_with_offsets(&content[skip..]);
     let (_, first) = lines.next()?;
     if !is_fence(first) || !first.ends_with('\n') {
         return None;
     }
     let eol = if first.ends_with("\r\n") { "\r\n" } else { "\n" };
-    let yaml_start = first.len();
+    let yaml_start = skip + first.len();
     lines
         .find(|(_, line)| is_fence(line))
-        .map(|(close_start, _)| Frontmatter { yaml_start, close_start, eol })
+        .map(|(at, _)| Frontmatter { yaml_start, close_start: skip + at, eol })
 }
 
 pub fn parse_meta(content: &str) -> Parsed {
@@ -169,8 +177,11 @@ pub fn set_completed(
 ) -> Result<String, EditError> {
     let updated = match locate_frontmatter(content) {
         None => {
-            let mut out = render_frontmatter(fallback_title, fallback_created, completed, "\n");
-            out.push_str(content);
+            // Il BOM, se c'è, resta in testa al file; il frontmatter va subito dopo.
+            let (bom, body) = content.split_at(bom_len(content));
+            let mut out = bom.to_string();
+            out.push_str(&render_frontmatter(fallback_title, fallback_created, completed, "\n"));
+            out.push_str(body);
             out
         }
         Some(fm) => {
@@ -381,5 +392,21 @@ mod tests {
         // `completed:` seguito da una lista su più righe: svuotare solo la prima riga
         // non toglie la spunta, quindi la rete di sicurezza deve rifiutare la modifica.
         assert_eq!(set("---\ncompleted:\n  - x\n---\n", false), Err(EditError::UnsafeEdit));
+    }
+
+    #[test]
+    fn bom_file_frontmatter_is_recognised() {
+        let m = valid("\u{feff}---\ntitle: X\ntags: [a]\n---\nbody\n");
+        assert_eq!(m.title.as_deref(), Some("X"));
+        assert_eq!(m.tags, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn bom_file_toggle_keeps_bom_and_single_frontmatter() {
+        let done = set("\u{feff}---\ntitle: X\ncompleted:\n---\nbody\n", true).unwrap();
+        assert_eq!(done, "\u{feff}---\ntitle: X\ncompleted: 2026-12-10\n---\nbody\n");
+        let done = set("\u{feff}solo corpo\n", true).unwrap();
+        assert!(done.starts_with("\u{feff}---\ntitle: fallback\n"), "{done:?}");
+        assert!(done.ends_with("---\nsolo corpo\n"), "{done:?}");
     }
 }

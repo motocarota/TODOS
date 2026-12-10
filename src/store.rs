@@ -154,10 +154,15 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
 }
 
 /// Scrive in `.<nome>.tmp` (nascosto, quindi ignorato dall'elenco) e poi fa `rename` sopra l'originale.
+/// Segue i symlink (scrive accanto al file reale, il link resta) e conserva i permessi.
 fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
-    let tmp = path.with_file_name(format!(".{}.tmp", file_name(path)));
+    let target = fs::canonicalize(path).map_err(io_err(path))?;
+    let tmp = target.with_file_name(format!(".{}.tmp", file_name(&target)));
     fs::write(&tmp, contents).map_err(io_err(&tmp))?;
-    fs::rename(&tmp, path).map_err(io_err(path))
+    if let Ok(meta) = fs::metadata(&target) {
+        fs::set_permissions(&tmp, meta.permissions()).map_err(io_err(&tmp))?;
+    }
+    fs::rename(&tmp, &target).map_err(io_err(&target))
 }
 
 /// Voci di una cartella, esclusi i nomi che iniziano con `.`.
@@ -371,5 +376,28 @@ mod tests {
         store.delete(&dir.path().join("Spesa")).unwrap();
         assert!(!dir.path().join("General/a.md").exists());
         assert!(!dir.path().join("Spesa").exists());
+    }
+
+    #[test]
+    fn set_completed_writes_through_symlink() {
+        let dir = fixture_root();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let real = elsewhere.path().join("vero.md");
+        write(&real, "---\ntitle: vero\ncompleted:\n---\n");
+        let link = dir.path().join("General/link.md");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        test_store(dir.path()).set_completed(&link, true, today()).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::read_to_string(&real).unwrap().contains("completed: 2026-12-10"));
+    }
+
+    #[test]
+    fn set_completed_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o600)).unwrap();
+        test_store(dir.path()).set_completed(&a, true, today()).unwrap();
+        assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

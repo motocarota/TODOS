@@ -8,7 +8,8 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use notify_debouncer_mini::notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult};
-use ratatui::crossterm::event::{self as term, Event as TermEvent, KeyEvent};
+use ratatui::crossterm::event::{self as term, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, KeyEvent};
+use ratatui::crossterm::execute;
 
 use todos::app::{App, Opener};
 use todos::store::Store;
@@ -36,6 +37,7 @@ impl Opener for SublimeOpener {
 
 enum Event {
     Key(KeyEvent),
+    Paste(String),
     Fs,
     Redraw,
 }
@@ -96,10 +98,13 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
 
     // Raw mode + alternate screen + panic hook che ripristina il terminale.
     let mut terminal = ratatui::try_init()?;
+    // Il testo incollato arriva come un unico evento, non come tasti (un "\n" sarebbe un Invio).
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
 
     thread::spawn(move || loop {
         let event = match term::read() {
             Ok(TermEvent::Key(key)) => Event::Key(key),
+            Ok(TermEvent::Paste(text)) => Event::Paste(text),
             Ok(TermEvent::Resize(..)) => Event::Redraw,
             Ok(_) => continue,
             Err(_) => break,
@@ -114,12 +119,14 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
             terminal.draw(|frame| ui::render(frame, &app))?;
             match rx.recv()? {
                 Event::Key(key) => app.handle_key(key),
+                Event::Paste(text) => app.handle_paste(&text),
                 Event::Fs => app.reload(),
                 Event::Redraw => {}
             }
         }
         Ok(())
     })();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result
 }

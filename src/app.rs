@@ -71,6 +71,18 @@ impl App {
         self.reload_keeping(path, self.selected);
     }
 
+    /// Testo incollato (bracketed paste): entra nel campo di input come testo, mai come tasti.
+    /// A capo e tab diventano spazi; fuori dalla modalità input viene ignorato.
+    pub fn handle_paste(&mut self, text: &str) {
+        if let Mode::Input { buffer, .. } = &mut self.mode {
+            let cleaned = text
+                .chars()
+                .map(|c| if c.is_whitespace() { ' ' } else { c })
+                .filter(|c| !c.is_control());
+            buffer.extend(cleaned);
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.kind != KeyEventKind::Press {
             return;
@@ -506,5 +518,25 @@ mod tests {
         assert_eq!(task_titles(&app), vec!["comprare le crocchette", "rotto"]);
         press(&mut app, &[Char('h')]);
         assert_eq!(app.tasks.len(), 3);
+    }
+
+    #[test]
+    fn paste_in_input_is_inserted_as_text_not_keys() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('n')]);
+        app.handle_paste("latte\ndy");
+        assert_eq!(app.mode, Mode::Input { kind: InputKind::Task, buffer: "latte dy".into() });
+        assert_eq!(app.tasks.len(), 3);
+    }
+
+    #[test]
+    fn paste_in_normal_mode_is_ignored() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        app.handle_paste("dy q");
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(!app.should_quit);
+        assert!(dir.path().join("General/a.md").exists());
     }
 }

@@ -45,6 +45,8 @@ pub struct TaskEntry {
     pub priority: Priority,
     /// Frontmatter illeggibile: mostrato con ⚠, spunta disabilitata.
     pub invalid: bool,
+    /// Task richiesti (`depends_on`): file esistenti nella stessa cartella del progetto.
+    pub depends_on: Vec<PathBuf>,
 }
 
 pub struct Store {
@@ -270,6 +272,7 @@ fn load_task(path: &Path) -> TaskEntry {
             tags: m.tags,
             priority: m.priority,
             invalid: false,
+            depends_on: resolve_deps(&path, &m.depends_on),
             path,
         },
         Parsed::Invalid => TaskEntry {
@@ -279,9 +282,34 @@ fn load_task(path: &Path) -> TaskEntry {
             tags: Vec::new(),
             priority: Priority::Medium,
             invalid: true,
+            depends_on: Vec::new(),
             path,
         },
     }
+}
+
+/// Risolve i nomi di `depends_on` nella cartella del task: `.md` facoltativo, niente
+/// percorsi (solo stesso progetto), scartati i file che non esistono e i doppioni.
+fn resolve_deps(task: &Path, names: &[String]) -> Vec<PathBuf> {
+    let Some(project) = task.parent() else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    for name in names {
+        if name.contains(['/', '\\']) || name.starts_with('.') {
+            continue;
+        }
+        let file = if name.ends_with(".md") {
+            name.clone()
+        } else {
+            format!("{name}.md")
+        };
+        let path = project.join(file);
+        if path != task && path.is_file() && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -303,6 +331,26 @@ mod tests {
         assert!(store
             .read_task(&dir.path().join("General/nope.md"))
             .is_err());
+    }
+
+    #[test]
+    fn depends_on_resolves_to_existing_files_in_same_project() {
+        let dir = fixture_root();
+        let root = dir.path();
+        write(
+            &root.join("General/c.md"),
+            "---\ntitle: accarezzare\ndepends on: [a.md, b, manca.md, ../Spesa/latte.md, '']\n---\n",
+        );
+        let tasks = test_store(root).tasks(&root.join("General")).unwrap();
+        let c = tasks.iter().find(|t| t.title == "accarezzare").unwrap();
+        assert_eq!(
+            c.depends_on,
+            vec![root.join("General/a.md"), root.join("General/b.md")]
+        );
+        assert!(tasks
+            .iter()
+            .filter(|t| t.title != "accarezzare")
+            .all(|t| t.depends_on.is_empty()));
     }
 
     #[test]

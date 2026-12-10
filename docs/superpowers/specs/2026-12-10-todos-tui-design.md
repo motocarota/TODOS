@@ -57,6 +57,7 @@ Corpo libero in markdown.
 | `completed` | data `YYYY-MM-DD` o vuoto | non completato; qualunque valore non vuoto = completato |
 | `tags` | lista di stringhe | lista vuota |
 | `priority` | `high` / `medium` / `low` (maiuscole indifferenti) | `medium`; anche se vuoto o sconosciuto |
+| `depends_on` (anche `depends on`) | lista di nomi di file dello stesso progetto (`.md` facoltativo), o stringa separata da virgole | nessun requisito; i nomi con `/`, che iniziano con `.` o di file inesistenti sono ignorati |
 
 Altri campi YAML sono ammessi: ignorati in lettura, preservati in scrittura.
 
@@ -151,6 +152,15 @@ Il titolo del pannello è il nome del progetto selezionato.
   gruppo l'ordine è per `created` crescente, poi per nome del file. I gruppi vuoti non compaiono e le
   intestazioni non si possono selezionare.
 - I tag compaiono come `#tag` dopo il titolo, solo in visualizzazione.
+- **Requisiti (`depends_on`):** un task richiesto da un altro task visibile non compare al livello
+  principale ma annidato sotto ognuno dei task che lo richiedono (anche più volte), rientrato di due
+  spazi per livello; le catene si annidano su più livelli. Solo i task di primo livello decidono il
+  gruppo: quelli annidati seguono il genitore qualunque sia la loro priorità o il loro stato, in ordine
+  di `created` e poi di nome del file. Un task già presente tra i propri antenati non si ripete (cicli);
+  se un task è solo in un ciclo, il primo nell'ordine normale diventa radice. L'albero si calcola sui
+  task visibili: con `c`, un genitore completato nascosto libera i suoi requisiti aperti, che tornano
+  nel loro gruppo. Le righe annidate si selezionano e accettano tutti i tasti; la spunta non è mai
+  bloccata dai requisiti. `depends_on` si modifica solo a mano; i conteggi dei progetti non cambiano.
 - Spostando la selezione, l'Anteprima mostra subito il file del task evidenziato.
 - `spazio` alterna lo stato completato (scrittura chirurgica). Il cursore resta sulla stessa riga.
 - `p` cambia la priorità a rotazione: MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task nel
@@ -188,6 +198,7 @@ Un unico crate binario `todos`.
 |---|---|---|
 | `task` | Parsing di un file task (frontmatter + corpo) in `Task`; toggle chirurgico di `completed`; rendering del file per un nuovo task; slug. Funzioni pure su stringhe dove possibile. | `serde`, crate YAML |
 | `store` | Accesso al filesystem con radice parametrica: elenco progetti e conteggi, caricamento dei task di un progetto, creazione progetto/task, toggle (lettura → `task` → scrittura atomica), eliminazione nel Cestino. | `task`, `trash` |
+| `tree` | Funzione pura `nest`: dai task ordinati alle righe ad albero (`TaskRow` con livello), seguendo `depends_on`. | `store` |
 | `app` | Stato della UI senza I/O di terminale: pannello con il focus, selezione di progetto e task, contenuto e scroll dell'anteprima, modalità (normale / input / conferma), filtro dei completati, messaggio di stato. `handle_key(KeyEvent) -> Vec<Action>` più l'applicazione delle azioni tramite `store`. | `store` |
 | `ui` | Funzioni di rendering ratatui da `&App` a frame. | `app`, `ratatui` |
 | `main` | Setup e ripristino del terminale (anche nel panic hook), event loop su un canale che unisce tasti ed eventi del watcher, esecuzione di `open`. | tutto |

@@ -13,6 +13,8 @@ pub struct Meta {
     pub completed: bool,
     pub tags: Vec<String>,
     pub priority: Priority,
+    /// Nomi dei file (nello stesso progetto) dei task richiesti, così come scritti nel file.
+    pub depends_on: Vec<String>,
 }
 
 /// Priorità di un task. Campo opzionale `priority:`; assente o sconosciuto = `Medium`.
@@ -151,11 +153,16 @@ fn meta_from_mapping(map: &Mapping) -> Meta {
             .and_then(scalar_to_string)
             .and_then(|s| parse_date(&s)),
         completed: map.get("completed").is_some_and(is_truthy),
-        tags: map.get("tags").map(tags_from).unwrap_or_default(),
+        tags: map.get("tags").map(string_list).unwrap_or_default(),
         priority: map
             .get("priority")
             .and_then(scalar_to_string)
             .and_then(|s| Priority::parse(&s))
+            .unwrap_or_default(),
+        depends_on: map
+            .get("depends_on")
+            .or_else(|| map.get("depends on"))
+            .map(string_list)
             .unwrap_or_default(),
     }
 }
@@ -186,7 +193,8 @@ fn is_truthy(v: &Value) -> bool {
     }
 }
 
-fn tags_from(v: &Value) -> Vec<String> {
+/// Lista di stringhe: sequenza YAML o stringa separata da virgole.
+fn string_list(v: &Value) -> Vec<String> {
     match v {
         Value::Sequence(items) => items.iter().filter_map(scalar_to_string).collect(),
         Value::String(s) => s
@@ -398,6 +406,7 @@ mod tests {
                 completed: true,
                 tags: vec!["dolci".into(), "sabato".into()],
                 priority: Priority::Medium,
+                depends_on: vec![],
             }
         );
     }
@@ -583,6 +592,24 @@ mod tests {
         );
         assert_eq!(valid("---\ntitle: x\n---\n").priority, Priority::Medium);
         assert_eq!(valid("niente frontmatter\n").priority, Priority::Medium);
+    }
+
+    #[test]
+    fn depends_on_accepts_both_key_spellings_lists_and_strings() {
+        assert_eq!(
+            valid("---\ndepends_on: ['comprare-gatto.md', cuccia]\n---\n").depends_on,
+            vec!["comprare-gatto.md".to_string(), "cuccia".to_string()]
+        );
+        assert_eq!(
+            valid("---\ndepends on: ['comprare-gatto.md']\n---\n").depends_on,
+            vec!["comprare-gatto.md".to_string()]
+        );
+        assert_eq!(
+            valid("---\ndepends_on: a.md, b\n---\n").depends_on,
+            vec!["a.md".to_string(), "b".to_string()]
+        );
+        assert!(valid("---\ndepends_on:\n---\n").depends_on.is_empty());
+        assert!(valid("---\ntitle: x\n---\n").depends_on.is_empty());
     }
 
     #[test]

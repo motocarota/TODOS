@@ -151,32 +151,40 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, COMPLETATI) seguita dai suoi task.
+/// Il gruppo lo decidono solo i task di primo livello: quelli annidati seguono chi li richiede,
+/// rientrati di due spazi per livello.
 /// Restituisce anche la riga a cui corrisponde `app.task_sel`, che conta solo i task.
 fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     let header_style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
     let mut items = Vec::new();
     let mut selected_row = 0;
     let mut current_group = None;
-    for (i, t) in app.tasks.iter().enumerate() {
-        let group = if t.completed {
-            "COMPLETATI"
-        } else {
-            t.priority.label()
-        };
-        if current_group != Some(group) {
-            items.push(ListItem::new(Line::from(group).style(header_style)));
-            current_group = Some(group);
+    for (i, row) in app.tasks.iter().enumerate() {
+        let t = &row.task;
+        if row.depth == 0 {
+            let group = if t.completed {
+                "COMPLETATI"
+            } else {
+                t.priority.label()
+            };
+            if current_group != Some(group) {
+                items.push(ListItem::new(Line::from(group).style(header_style)));
+                current_group = Some(group);
+            }
         }
         if i == app.task_sel {
             selected_row = items.len();
         }
-        items.push(task_item(t));
+        items.push(task_item(t, row.depth));
     }
     (items, selected_row)
 }
 
-fn task_item(t: &TaskEntry) -> ListItem<'static> {
-    let mut spans = vec![Span::raw(if t.completed { "[x] " } else { "[ ] " })];
+fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
+    let mut spans = vec![
+        Span::raw("  ".repeat(depth)),
+        Span::raw(if t.completed { "[x] " } else { "[ ] " }),
+    ];
     if t.invalid {
         spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
     }
@@ -334,6 +342,29 @@ mod tests {
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
         assert!(!s.contains("LOW"), "i gruppi vuoti non compaiono:\n{s}");
+    }
+
+    #[test]
+    fn required_tasks_are_indented_under_dependent_without_own_group() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/c.md"),
+            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends_on: [a, b]\n---\n",
+        );
+        let app = app_with(dir.path(), RecordingOpener::default());
+        let s = screen(&app);
+        let order = [
+            line_of(&s, "MEDIUM"),
+            line_of(&s, "> [ ] accarezzare"),
+            line_of(&s, "    [ ] comprare le crocchette  #gatto"),
+            line_of(&s, "    [x] comprare un gatto  #gatto"),
+            line_of(&s, "  [ ] ⚠ rotto"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(
+            !s.contains("COMPLETATI"),
+            "un completato annidato non apre il suo gruppo:\n{s}"
+        );
     }
 
     #[test]

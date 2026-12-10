@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::store::{ProjectSummary, Store, TaskEntry};
+use crate::tree::{self, TaskRow};
 
 const INVALID_YAML: &str =
     "⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app";
@@ -44,8 +45,9 @@ pub struct App {
     pub mode: Mode,
     pub projects: Vec<ProjectSummary>,
     pub project_sel: usize,
-    /// Task visibili del progetto selezionato (già filtrati se `hide_completed`).
-    pub tasks: Vec<TaskEntry>,
+    /// Righe del pannello task: i task visibili (già filtrati se `hide_completed`) ad albero,
+    /// con i requisiti annidati sotto chi li richiede. Un task può comparire più volte.
+    pub tasks: Vec<TaskRow>,
     pub task_sel: usize,
     /// Contenuto grezzo del task selezionato; `None` se non c'è nessun task.
     pub preview: Option<String>,
@@ -93,7 +95,7 @@ impl App {
     }
 
     pub fn selected_task(&self) -> Option<&TaskEntry> {
-        self.tasks.get(self.task_sel)
+        self.tasks.get(self.task_sel).map(|r| &r.task)
     }
 
     /// Testo incollato (bracketed paste): entra nel campo di input come testo, mai come tasti.
@@ -331,14 +333,14 @@ impl App {
                 if self.hide_completed {
                     tasks.retain(|t| !t.completed);
                 }
-                tasks
+                tree::nest(tasks)
             }
             Some(Err(e)) => {
                 self.status = Some(e.to_string());
                 Vec::new()
             }
         };
-        let found = task.and_then(|path| self.tasks.iter().position(|t| t.path == path));
+        let found = task.and_then(|path| self.tasks.iter().position(|r| r.task.path == path));
         self.task_sel = found.unwrap_or_else(|| nearest(index, self.tasks.len()));
         self.load_preview();
     }
@@ -393,7 +395,7 @@ mod tests {
     }
 
     fn task_titles(app: &App) -> Vec<&str> {
-        app.tasks.iter().map(|t| t.title.as_str()).collect()
+        app.tasks.iter().map(|r| r.task.title.as_str()).collect()
     }
 
     /// Focus sui task di General: [crocchette (aperto), rotto (⚠), gatto (completato)].
@@ -574,7 +576,7 @@ mod tests {
             "---\ntitle: primo\ncreated: 2025-01-01\n---\n",
         );
         app.reload();
-        assert_eq!(app.tasks[app.task_sel].title, "rotto");
+        assert_eq!(app.tasks[app.task_sel].task.title, "rotto");
     }
 
     #[test]
@@ -653,8 +655,9 @@ mod tests {
         assert!(
             !app.tasks
                 .iter()
-                .find(|t| t.title == "comprare le crocchette")
+                .find(|r| r.task.title == "comprare le crocchette")
                 .unwrap()
+                .task
                 .completed
         );
     }
@@ -744,7 +747,7 @@ mod tests {
         press(&mut app, &[Enter]);
         assert_eq!(app.mode, Mode::Normal);
         assert!(dir.path().join("General/torta-margherita.md").is_file());
-        assert_eq!(app.tasks[app.task_sel].title, "Torta margherita");
+        assert_eq!(app.tasks[app.task_sel].task.title, "Torta margherita");
         assert!(app
             .preview
             .as_deref()
@@ -850,6 +853,58 @@ mod tests {
         assert_eq!(app.focus, Focus::Projects);
     }
 
+    fn task_tree(app: &App) -> Vec<String> {
+        app.tasks
+            .iter()
+            .map(|r| format!("{}{}", "  ".repeat(r.depth), r.task.title))
+            .collect()
+    }
+
+    #[test]
+    fn required_tasks_are_nested_under_their_dependent() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/c.md"),
+            "---\ntitle: accarezzare\ncreated: 2026-01-05\ndepends on: ['a.md', b]\n---\n",
+        );
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        assert_eq!(
+            task_tree(&app),
+            vec![
+                "accarezzare",
+                "  comprare le crocchette",
+                "  comprare un gatto",
+                "rotto"
+            ]
+        );
+        // I task annidati si selezionano e si spuntano come gli altri.
+        press(&mut app, &[Down, Char(' ')]);
+        let a = dir.path().join("General/a.md");
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("completed: 2026-12-10"));
+        assert_eq!(app.selected_task().unwrap().path, a);
+        // Nascondendo i completati spariscono anche le righe annidate completate.
+        press(&mut app, &[Char(' '), Char('c')]);
+        assert_eq!(
+            task_tree(&app),
+            vec!["accarezzare", "  comprare le crocchette", "rotto"]
+        );
+    }
+
+    #[test]
+    fn hidden_parent_releases_its_open_requirements() {
+        let dir = fixture_root();
+        write(
+            &dir.path().join("General/d.md"),
+            "---\ntitle: fatto\ncompleted: 2026-01-09\ndepends_on: [a]\n---\n",
+        );
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        assert!(task_tree(&app).contains(&"  comprare le crocchette".to_string()));
+        press(&mut app, &[Char('c')]);
+        assert_eq!(task_tree(&app), vec!["comprare le crocchette", "rotto"]);
+    }
+
     #[test]
     fn hidden_completed_stay_hidden_when_switching_project() {
         let dir = fixture_root();
@@ -895,7 +950,7 @@ mod tests {
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a).unwrap().contains("priority: high\n"));
-        assert_eq!(app.tasks[app.task_sel].path, a);
+        assert_eq!(app.tasks[app.task_sel].task.path, a);
         press(&mut app, &[Char('p')]);
         assert!(fs::read_to_string(&a).unwrap().contains("priority: low\n"));
         assert_eq!(

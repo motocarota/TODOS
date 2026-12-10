@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local, NaiveDate};
 
 use crate::config::{self, ProjectConfig};
-use crate::task::{self, Parsed, Priority, Status};
+use crate::task::{self, ListField, Parsed, Priority, Status};
 
 pub const DEFAULT_PROJECT: &str = "General";
 
 /// Sottocartella di un progetto che contiene le note.
 pub const NOTES_DIR: &str = "NOTES";
 
-/// Tag che mette un task nella coda di lavoro degli agenti AI (maiuscole indifferenti).
-pub const AI_TAG: &str = "AI";
+/// Valore di `assigned:` che affida un task agli agenti AI (maiuscole indifferenti).
+pub const AI_ASSIGNEE: &str = "AI";
 
 /// Come eliminare un file o una cartella. In produzione: Cestino di macOS.
 pub type Deleter = fn(&Path) -> Result<(), String>;
@@ -92,12 +92,14 @@ impl Group {
 }
 
 impl TaskEntry {
-    /// Ha il tag `AI` (maiuscole indifferenti).
+    /// È assegnato ad `AI` (maiuscole indifferenti).
     pub fn is_ai(&self) -> bool {
-        self.tags.iter().any(|t| t.eq_ignore_ascii_case(AI_TAG))
+        self.assigned
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(AI_ASSIGNEE))
     }
 
-    /// `completed` vince su `status`, che vince sulla priorità. Il tag AI non sposta il task.
+    /// `completed` vince su `status`, che vince sulla priorità. L'assegnazione ad AI non sposta il task.
     pub fn group(&self) -> Group {
         if self.completed {
             return Group::Completed;
@@ -277,22 +279,29 @@ impl Store {
         write_atomic(path, &updated)
     }
 
-    /// Aggiunge `tag` se manca, altrimenti lo toglie (con qualunque maiuscola), riscrivendo `tags:`.
-    pub fn toggle_tag(&self, path: &Path, tag: &str) -> Result<(), StoreError> {
+    /// Aggiunge `value` alla lista `field` se manca, altrimenti lo toglie (con qualunque
+    /// maiuscola), riscrivendo la riga del campo.
+    pub fn toggle_in_list(
+        &self,
+        path: &Path,
+        field: ListField,
+        value: &str,
+    ) -> Result<(), StoreError> {
         self.edit(path, |content, title, created| {
             let Parsed::Valid(meta) = task::parse_meta(content) else {
                 return Err(task::EditError::InvalidFrontmatter);
             };
-            let had = meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
-            let mut tags: Vec<String> = meta
-                .tags
-                .into_iter()
-                .filter(|t| !t.eq_ignore_ascii_case(tag))
+            let current = field.of(&meta);
+            let had = current.iter().any(|t| t.eq_ignore_ascii_case(value));
+            let mut items: Vec<String> = current
+                .iter()
+                .filter(|t| !t.eq_ignore_ascii_case(value))
+                .cloned()
                 .collect();
             if !had {
-                tags.push(tag.to_string());
+                items.push(value.to_string());
             }
-            task::set_tags(content, &tags, title, created)
+            task::set_list(content, field, &items, title, created)
         })
     }
 
@@ -962,7 +971,7 @@ mod tests {
         );
         write(
             &g.join("coda.md"),
-            "---\ntitle: coda\ntags: [ai]\npriority: high\n---\n",
+            "---\ntitle: coda\nassigned: [ai]\npriority: high\n---\n",
         );
         write(
             &g.join("lavoro.md"),
@@ -1013,28 +1022,38 @@ mod tests {
         assert_eq!(tasks[4].status, Some(Status::Working));
         assert!(
             tasks[0].is_ai() && !tasks[1].is_ai(),
-            "il tag AI non sposta il task"
+            "l'assegnazione ad AI non sposta il task"
         );
     }
 
     #[test]
-    fn toggle_tag_adds_and_removes_ai_case_insensitively() {
+    fn toggle_in_list_adds_and_removes_ai_case_insensitively() {
         let dir = fixture_root();
         let a = dir.path().join("General/a.md");
         let store = test_store(dir.path());
-        store.toggle_tag(&a, AI_TAG).unwrap();
-        assert!(fs::read_to_string(&a)
-            .unwrap()
-            .contains("tags: [gatto, AI]\n"));
-        fs::write(&a, "---\ntitle: x\ntags: [ai, gatto]\n---\n").unwrap();
-        store.toggle_tag(&a, AI_TAG).unwrap();
+        store
+            .toggle_in_list(&a, ListField::Assigned, AI_ASSIGNEE)
+            .unwrap();
+        let content = fs::read_to_string(&a).unwrap();
+        assert!(
+            content.contains("tags: [gatto]\nassigned: [AI]\n"),
+            "{content}"
+        );
+        fs::write(
+            &a,
+            "---\ntitle: x\ntags: [AI]\nassigned: [ai, pippo]\n---\n",
+        )
+        .unwrap();
+        store
+            .toggle_in_list(&a, ListField::Assigned, AI_ASSIGNEE)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(&a).unwrap(),
-            "---\ntitle: x\ntags: [gatto]\n---\n"
+            "---\ntitle: x\ntags: [AI]\nassigned: [pippo]\n---\n"
         );
         let rotto = dir.path().join("General/rotto.md");
         assert!(matches!(
-            store.toggle_tag(&rotto, AI_TAG),
+            store.toggle_in_list(&rotto, ListField::Assigned, AI_ASSIGNEE),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
     }

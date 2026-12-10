@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::store::{ProjectSummary, Store, StoreError, TaskEntry, AI_TAG};
+use crate::store::{ProjectSummary, Store, StoreError, TaskEntry, AI_ASSIGNEE};
+use crate::task::ListField;
 use crate::tree::{self, TaskRow};
 
 const INVALID_YAML: &str =
@@ -424,12 +425,15 @@ impl App {
         Some(t)
     }
 
-    /// Mette o toglie il tag AI. Non sposta il task: cambia solo il tag mostrato nella riga.
+    /// Assegna il task ad AI (`assigned:`) o toglie l'assegnazione. Non sposta il task.
     fn toggle_ai(&mut self) {
         let Some(t) = self.editable_task() else {
             return;
         };
-        match self.store.toggle_tag(&t.path, AI_TAG) {
+        match self
+            .store
+            .toggle_in_list(&t.path, ListField::Assigned, AI_ASSIGNEE)
+        {
             Ok(()) => self.reload(),
             Err(e) => self.status = Some(e.to_string()),
         }
@@ -1351,7 +1355,7 @@ mod tests {
     // --- Agenti AI ---
 
     #[test]
-    fn x_toggles_ai_tag_without_moving_task() {
+    fn x_toggles_ai_assignee_without_moving_task() {
         let dir = fixture_root();
         let a = dir.path().join("General/a.md");
         let mut app = open_general(dir.path(), RecordingOpener::default());
@@ -1359,7 +1363,7 @@ mod tests {
         press(&mut app, &[Char('x')]);
         assert!(fs::read_to_string(&a)
             .unwrap()
-            .contains("tags: [gatto, AI]\n"));
+            .contains("tags: [gatto]\nassigned: [AI]\n"));
         assert_eq!(
             task_titles(&app),
             before,
@@ -1368,7 +1372,9 @@ mod tests {
         assert_eq!(app.status, None);
         assert_eq!(app.tasks[app.task_sel].task.path, a);
         press(&mut app, &[Char('x')]);
-        assert!(fs::read_to_string(&a).unwrap().contains("tags: [gatto]\n"));
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("tags: [gatto]\nassigned: []\n"));
     }
 
     #[test]

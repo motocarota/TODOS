@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use chrono::NaiveDate;
 
 use crate::config::ProjectConfig;
-use crate::store::{Store, AI_TAG, NOTES_DIR};
+use crate::store::{Store, AI_ASSIGNEE, NOTES_DIR};
 use crate::task::{self, Status};
 
 /// Istruzioni per gli agenti, in `<root>/AGENTS.md`.
@@ -213,7 +213,7 @@ pub fn is_running(task: &Path, paths: &Paths) -> bool {
 
 /// Prende in carico il task (`status: working`), prepara il worktree, lancia Claude, aggiunge il
 /// suo report al task e alla fine imposta `review` (uscita 0) o `failed`. Rifiuta, senza toccare
-/// niente, file che non sono task di un progetto in `root`, task senza tag AI e task su cui sta
+/// niente, file che non sono task di un progetto in `root`, task non assegnati ad AI e task su cui sta
 /// già lavorando un altro `agent-run`. Ogni errore finisce anche nel log.
 pub fn run(
     store: &Store,
@@ -279,7 +279,7 @@ fn claim(store: &Store, job: &Job) -> Result<(), String> {
         return Err("il task è già completato".into());
     }
     if !entry.is_ai() {
-        return Err(format!("il task non ha il tag {AI_TAG}"));
+        return Err(format!("il task non è assegnato a {AI_ASSIGNEE}"));
     }
     store
         .set_status(&job.task, Some(Status::Working))
@@ -452,7 +452,7 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// root/Gatto/<file> con tag AI, progetto configurato; cache accanto a root.
+    /// root/Gatto/<file> assegnato ad AI, progetto configurato; cache accanto a root.
     /// Il path del task è canonico, come lo usa `run`.
     fn setup(file: &str) -> (tempfile::TempDir, Paths, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -463,7 +463,7 @@ mod tests {
         let task = project.join(file);
         write(
             &task,
-            "---\ntitle: Sfamare gatto\ntags: [AI]\n---\nCrocchette alle 8.\n",
+            "---\ntitle: Sfamare gatto\nassigned: [AI]\n---\nCrocchette alle 8.\n",
         );
         let paths = Paths {
             root,
@@ -489,7 +489,7 @@ mod tests {
         let content = fs::read_to_string(&task).unwrap();
         assert_eq!(
             content,
-            "---\ntitle: Sfamare gatto\ntags: [AI]\nstatus: review\nai_branch: ai/sfamare-gatto\n---\nCrocchette alle 8.\n\n## Report AI (2026-12-10)\n\nFatto tutto.\n"
+            "---\ntitle: Sfamare gatto\nassigned: [AI]\nstatus: review\nai_branch: ai/sfamare-gatto\n---\nCrocchette alle 8.\n\n## Report AI (2026-12-10)\n\nFatto tutto.\n"
         );
         assert!(
             runner.seen.borrow()[1].contains("status: working\n"),
@@ -605,13 +605,13 @@ mod tests {
     }
 
     #[test]
-    fn task_without_ai_tag_is_refused_untouched() {
+    fn task_not_assigned_to_ai_is_refused_untouched() {
         let (_dir, paths, task, _repo) = setup("sfamare-gatto.md");
-        let original = "---\ntitle: Sfamare gatto\ntags: [gatto]\n---\n";
+        let original = "---\ntitle: Sfamare gatto\ntags: [gatto, AI]\nassigned: [pippo]\n---\n";
         write(&task, original);
         let runner = FakeRunner::new(&task, vec![]);
         let err = run(&test_store(&paths.root), &paths, &task, &runner, today()).unwrap_err();
-        assert!(err.contains("AI"), "{err}");
+        assert!(err.contains("non è assegnato a AI"), "{err}");
         assert_eq!(fs::read_to_string(&task).unwrap(), original);
         assert!(runner.calls.borrow().is_empty());
     }
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn only_tasks_of_a_project_in_root_are_accepted() {
         let (dir, paths, task, _repo) = setup("sfamare-gatto.md");
-        let ai = "---\ntitle: x\ntags: [AI]\n---\n";
+        let ai = "---\ntitle: x\nassigned: [AI]\n---\n";
         let note = paths.root.join("Gatto/NOTES/nota.md");
         let outside = dir.path().join("altrove/x.md");
         let loose = paths.root.join("sciolto.md");

@@ -400,34 +400,58 @@ pub fn set_ai_branch(
     )
 }
 
-/// Riscrive `tags:` come lista su una riga. Una lista in stile blocco (più righe) non si può
+/// Campo del frontmatter con una lista di testi, riscrivibile dall'app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListField {
+    Tags,
+    Assigned,
+}
+
+impl ListField {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tags => "tags",
+            Self::Assigned => "assigned",
+        }
+    }
+
+    pub fn of(self, meta: &Meta) -> &[String] {
+        match self {
+            Self::Tags => &meta.tags,
+            Self::Assigned => &meta.assigned,
+        }
+    }
+}
+
+/// Riscrive il campo come lista su una riga. Una lista in stile blocco (più righe) non si può
 /// riscrivere toccando una riga sola: il controllo di rilettura la rifiuta con `UnsafeEdit`.
-pub fn set_tags(
+pub fn set_list(
     content: &str,
-    tags: &[String],
+    field: ListField,
+    items: &[String],
     fallback_title: &str,
     fallback_created: NaiveDate,
 ) -> Result<String, EditError> {
-    if !tags_rewritable(content) {
+    if !list_rewritable(content, field.key()) {
         return Err(EditError::UnsafeEdit);
     }
-    let items: Vec<String> = tags.iter().map(|t| flow_item(t)).collect();
-    let line = format!("tags: [{}]", items.join(", "));
+    let quoted: Vec<String> = items.iter().map(|t| flow_item(t)).collect();
+    let line = format!("{}: [{}]", field.key(), quoted.join(", "));
     set_field(
         content,
-        "tags",
+        field.key(),
         &line,
         fallback_title,
         fallback_created,
-        |m| m.tags == tags,
+        |m| field.of(m) == items,
     )
 }
 
-/// Il valore attuale di `tags:` si riscrive senza perdere niente: assente, vuoto, testo, o lista
+/// Il valore attuale di `key:` si riscrive senza perdere niente: assente, vuoto, testo, o lista
 /// di testi (senza spazi ai bordi), numeri e booleani. Il resto (un numero da solo, una mappa,
-/// elementi vuoti o annidati) letto come tag andrebbe perso. Il YAML non valido lo segnala
+/// elementi vuoti o annidati) letto come lista andrebbe perso. Il YAML non valido lo segnala
 /// `set_field`.
-fn tags_rewritable(content: &str) -> bool {
+fn list_rewritable(content: &str, key: &str) -> bool {
     let Some(fm) = locate_frontmatter(content) else {
         return true;
     };
@@ -436,7 +460,7 @@ fn tags_rewritable(content: &str) -> bool {
     else {
         return true;
     };
-    match map.get("tags") {
+    match map.get(key) {
         None | Some(Value::Null | Value::String(_)) => true,
         Some(Value::Sequence(items)) => items.iter().all(|v| match v {
             Value::String(s) => !s.is_empty() && s.trim() == s,
@@ -972,19 +996,50 @@ mod tests {
         let original = "---\ntitle: T\ntags: [gatto]\n---\ncorpo\n";
         let tags = vec!["gatto".to_string(), "AI".to_string()];
         assert_eq!(
-            set_tags(original, &tags, "f", d(2026, 1, 1)).unwrap(),
+            set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)).unwrap(),
             "---\ntitle: T\ntags: [gatto, AI]\n---\ncorpo\n"
         );
         assert_eq!(
-            set_tags(original, &[], "f", d(2026, 1, 1)).unwrap(),
+            set_list(original, ListField::Tags, &[], "f", d(2026, 1, 1)).unwrap(),
             "---\ntitle: T\ntags: []\n---\ncorpo\n"
         );
         let odd: Vec<String> = ["a, b", "l'apice", "#x", "null", "2026", "città", "-x"]
             .map(String::from)
             .to_vec();
-        let out = set_tags(original, &odd, "f", d(2026, 1, 1)).unwrap();
+        let out = set_list(original, ListField::Tags, &odd, "f", d(2026, 1, 1)).unwrap();
         assert_eq!(valid(&out).tags, odd, "{out}");
         assert!(out.ends_with("---\ncorpo\n"));
+    }
+
+    #[test]
+    fn set_list_writes_assigned_without_touching_tags() {
+        let original = "---\ntitle: T\ntags: [gatto]\nassigned: [pippo]\n---\n";
+        let who = vec!["pippo".to_string(), "AI".to_string()];
+        assert_eq!(
+            set_list(original, ListField::Assigned, &who, "f", d(2026, 1, 1)).unwrap(),
+            "---\ntitle: T\ntags: [gatto]\nassigned: [pippo, AI]\n---\n"
+        );
+        assert_eq!(
+            set_list(
+                "---\ntitle: T\n---\n",
+                ListField::Assigned,
+                &who[1..],
+                "f",
+                d(2026, 1, 1)
+            )
+            .unwrap(),
+            "---\ntitle: T\nassigned: [AI]\n---\n"
+        );
+        assert_eq!(
+            set_list(
+                "---\nassigned: {a: 1}\n---\n",
+                ListField::Assigned,
+                &who,
+                "f",
+                d(2026, 1, 1)
+            ),
+            Err(EditError::UnsafeEdit)
+        );
     }
 
     #[test]
@@ -992,7 +1047,7 @@ mod tests {
         let original = "---\ntitle: T\ntags:\n  - gatto\n---\n";
         let tags = vec!["gatto".to_string(), "AI".to_string()];
         assert_eq!(
-            set_tags(original, &tags, "f", d(2026, 1, 1)),
+            set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)),
             Err(EditError::UnsafeEdit)
         );
     }
@@ -1010,7 +1065,7 @@ mod tests {
             "---\ntags: [a, '']\n---\n",
         ] {
             assert_eq!(
-                set_tags(original, &tags, "f", d(2026, 1, 1)),
+                set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)),
                 Err(EditError::UnsafeEdit),
                 "{original:?}"
             );
@@ -1022,7 +1077,7 @@ mod tests {
             "---\ntags: [a, 2026, true]\n---\n",
         ] {
             assert!(
-                set_tags(original, &tags, "f", d(2026, 1, 1)).is_ok(),
+                set_list(original, ListField::Tags, &tags, "f", d(2026, 1, 1)).is_ok(),
                 "{original:?}"
             );
         }

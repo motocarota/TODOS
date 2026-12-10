@@ -260,10 +260,10 @@ fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             format!("hjkl naviga  n nuovo progetto  A nuova nota  d elimina  {completed}  {notes}  q esci")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  x tag AI  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
+            "hjkl naviga  ␣ completa  p priorità  x assegna ad AI  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
         ),
         (Mode::Normal, Focus::Preview) => {
-            "jk scorri  h indietro  ␣ completa  p priorità  x tag AI  r rinomina  ⏎ apri  d elimina  q esci".to_string()
+            "jk scorri  h indietro  ␣ completa  p priorità  x assegna ad AI  r rinomina  ⏎ apri  d elimina  q esci".to_string()
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -641,14 +641,17 @@ mod tests {
     }
 
     #[test]
-    fn ai_tag_is_shown_and_only_status_moves_tasks_into_ai_groups() {
+    fn ai_assignee_is_shown_and_only_status_moves_tasks_into_ai_groups() {
         let dir = tempfile::tempdir().unwrap();
         let g = dir.path().join("General");
         write(
             &g.join("basso.md"),
             "---\ntitle: basso\npriority: low\n---\n",
         );
-        write(&g.join("coda.md"), "---\ntitle: coda\ntags: [AI]\n---\n");
+        write(
+            &g.join("coda.md"),
+            "---\ntitle: coda\nassigned: [AI]\n---\n",
+        );
         write(
             &g.join("lavoro.md"),
             "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n",
@@ -667,7 +670,7 @@ mod tests {
         let s = screen_sized(&app, 120, 60);
         let order = [
             line_of(&s, "MEDIUM"),
-            line_of(&s, "[ ] coda  #AI"),
+            line_of(&s, "[ ] coda  @AI"),
             line_of(&s, "LOW"),
             line_of(&s, "[ ] basso"),
             line_of(&s, "IN LAVORAZIONE"),
@@ -680,7 +683,7 @@ mod tests {
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
         assert!(!s.contains("CODA AI"), "{s}");
         assert!(
-            s.contains("x tag AI") && !s.contains("avvia Claude"),
+            s.contains("x assegna ad AI") && !s.contains("avvia Claude"),
             "aiuto:\n{s}"
         );
     }

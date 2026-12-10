@@ -62,6 +62,7 @@ TODOS_DIR=~/work-todos todos
 
 - **Progetti** (projects): each project with its `open/total` task count. `General` is always first.
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
+  the AI groups (`CODA AI`, `IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then
   the project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
   `COMPLETATI`. Tags appear as `#tag`.
 - **Preview**: the raw content of the selected task or note file.
@@ -75,6 +76,8 @@ TODOS_DIR=~/work-todos todos
 | `⏎` | On a project: open its tasks. On a task: open the file in Sublime Text |
 | `space` | Mark the task completed / not completed |
 | `p` | Cycle priority: MEDIUM → HIGH → LOW → MEDIUM |
+| `x` | Add / remove the `AI` tag: queue the task for Claude |
+| `X` (shift-x) | Start Claude on the selected AI task (asks for `y` if it is already running) |
 | `r` | Rename the selected task or note (changes `title:` only; the file name stays the same) |
 | `n` | New project (in the projects panel) or new task (elsewhere) |
 | `N` (shift-n) | New subtask of the selected task (tasks and preview panels) |
@@ -112,6 +115,8 @@ Free markdown body.
 | `tags` | list, or comma-separated text | no tags |
 | `priority` | `high` / `medium` / `low` | `medium` |
 | `depends_on` (or `depends on`) | file names of tasks in the same project; `.md` is optional | no dependencies |
+| `status` | `working` / `review` / `failed` (set by the AI agent) | no status |
+| `ai_branch` | git branch with the AI agent's work (set by the agent) | none |
 
 Other fields are allowed and kept untouched. A file without frontmatter is still a task; the
 defaults above apply. If the YAML is invalid, the task shows a `⚠` and can't be completed or
@@ -167,3 +172,37 @@ Free markdown body.
 - `⏎`, `r` and `d` work on notes. `space`, `p` and `N` don't.
 - `A` creates the note file (and the `NOTES` folder if it doesn't exist). The file name comes
   from the title, the same way as for tasks.
+
+## AI agents
+
+Claude Code can work on tasks by itself, one git worktree per task. It needs the `claude` CLI
+on your `PATH`.
+
+1. Configure the project once with a hidden `.project.yml` in its folder:
+
+   ```yaml
+   repo: ~/projects/TODOS            # required: the git repository to work on
+   base: main                        # optional: branch the work starts from (default: HEAD)
+   max_budget_usd: 5                 # optional: spending cap per run (default 5)
+   allowed_tools: ["Bash(cargo:*)"]  # optional: extra tools Claude may use without asking
+   ```
+
+2. Press `x` on a task to tag it `AI`: it moves to `CODA AI`. Claude only works on tasks
+   with this tag.
+3. Press `X` to start Claude. The task moves to `IN LAVORAZIONE` (`⟳`). The app runs
+   `todos agent-run <task>` in the background, which keeps going if you quit the app.
+   Claude works in `~/.cache/todos/worktrees/<project>/<task>` on branch `ai/<task>` and
+   commits there. It never merges or pushes.
+4. When Claude finishes, it appends a `## Report AI` section to the task (what it did, what is
+   missing, decisions taken) and the task moves to `DA TESTARE`. If the run fails, the task is
+   marked `✗`. The output is in `~/.cache/todos/logs/<project>-<task>.log`.
+5. Review the branch, merge it yourself, then complete the task with `space`. To run Claude
+   again, press `X`.
+
+The instructions Claude follows are in `~/.TODOS/AGENTS.md`, created on the first run. Edit
+it to change how agents work; the app never overwrites it. Claude runs with
+`--permission-mode acceptEdits`: it can edit files in the worktree and the task file, and run
+only the git commands in its allow list plus your `allowed_tools`.
+
+A task with `status: review` (set by hand) also shows under `DA TESTARE`, so the group works
+for human tasks too.

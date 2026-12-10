@@ -18,6 +18,7 @@ use ratatui::Frame;
 
 use crate::app::{App, Focus, InputKind, Mode};
 use crate::store::{TaskEntry, NOTES_DIR};
+use crate::task::Status;
 
 /// Colore del bordo del pannello che ha il focus.
 const FOCUS: Color = Color::Cyan;
@@ -156,7 +157,8 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, NOTE, COMPLETATI) seguita dai suoi task.
+/// Righe del pannello task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, CODA AI, IN LAVORAZIONE,
+/// DA TESTARE, NOTE, COMPLETATI) seguita dai suoi task.
 /// Il gruppo lo decidono solo i task di primo livello: quelli annidati seguono chi li richiede,
 /// rientrati di due spazi per livello.
 /// Restituisce anche la riga a cui corrisponde `app.task_sel`, che conta solo i task.
@@ -168,13 +170,7 @@ fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
     for (i, row) in app.tasks.iter().enumerate() {
         let t = &row.task;
         if row.depth == 0 {
-            let group = if t.note {
-                "NOTE"
-            } else if t.completed {
-                "COMPLETATI"
-            } else {
-                t.priority.label()
-            };
+            let group = if t.note { "NOTE" } else { t.group().label() };
             if current_group != Some(group) {
                 items.push(ListItem::new(Line::from(group).style(header_style)));
                 current_group = Some(group);
@@ -192,6 +188,13 @@ fn task_item(t: &TaskEntry, depth: usize) -> ListItem<'static> {
     let mut spans = vec![Span::raw("  ".repeat(depth))];
     if !t.note {
         spans.push(Span::raw(if t.completed { "[x] " } else { "[ ] " }));
+    }
+    match t.status {
+        Some(Status::Working) => {
+            spans.push(Span::styled("⟳ ", Style::new().fg(Color::Yellow)));
+        }
+        Some(Status::Failed) => spans.push(Span::styled("✗ ", Style::new().fg(Color::Red))),
+        Some(Status::Review) | None => {}
     }
     if t.invalid {
         spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
@@ -257,10 +260,10 @@ fn help_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             format!("hjkl naviga  n nuovo progetto  A nuova nota  d elimina  {completed}  {notes}  q esci")
         }
         (Mode::Normal, Focus::Tasks) => format!(
-            "hjkl naviga  ␣ completa  p priorità  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
+            "hjkl naviga  ␣ completa  p priorità  x coda AI  X avvia Claude  r rinomina  ⏎ apri  n nuovo  N sottotask  A nuova nota  d elimina  {completed}  {notes}  q esci"
         ),
         (Mode::Normal, Focus::Preview) => {
-            "jk scorri  h indietro  ␣ completa  p priorità  r rinomina  ⏎ apri  d elimina  q esci".to_string()
+            "jk scorri  h indietro  ␣ completa  p priorità  x coda AI  X avvia Claude  r rinomina  ⏎ apri  d elimina  q esci".to_string()
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -593,5 +596,66 @@ mod tests {
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('c')]);
         assert!(!screen(&app).contains("COMPLETATI"));
+    }
+
+    fn screen_sized(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        buf.content
+            .chunks(width as usize)
+            .map(|row| {
+                row.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn ai_groups_sit_before_notes_with_status_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = dir.path().join("General");
+        write(
+            &g.join("basso.md"),
+            "---\ntitle: basso\npriority: low\n---\n",
+        );
+        write(&g.join("coda.md"), "---\ntitle: coda\ntags: [AI]\n---\n");
+        write(
+            &g.join("lavoro.md"),
+            "---\ntitle: lavoro\ntags: [AI]\nstatus: working\n---\n",
+        );
+        write(
+            &g.join("fallito.md"),
+            "---\ntitle: fallito\ntags: [AI]\nstatus: failed\n---\n",
+        );
+        write(
+            &g.join("testare.md"),
+            "---\ntitle: testare\ntags: [AI]\nstatus: review\n---\n",
+        );
+        write(&g.join("NOTES/nota.md"), "---\ntitle: nota\n---\n");
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('l')]);
+        let s = screen_sized(&app, 120, 60);
+        let order = [
+            line_of(&s, "LOW"),
+            line_of(&s, "[ ] basso"),
+            line_of(&s, "CODA AI"),
+            line_of(&s, "[ ] coda  #AI"),
+            line_of(&s, "IN LAVORAZIONE"),
+            line_of(&s, "[ ] ⟳ lavoro  #AI"),
+            line_of(&s, "DA TESTARE"),
+            line_of(&s, "[ ] ✗ fallito  #AI"),
+            line_of(&s, "[ ] testare  #AI"),
+            line_of(&s, "NOTE"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(
+            s.contains("x coda AI") && s.contains("X avvia Claude"),
+            "aiuto:\n{s}"
+        );
     }
 }

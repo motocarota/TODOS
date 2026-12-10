@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDate};
 
-use crate::config::{self, ProjectConfig};
 use crate::task::{self, ListField, Parsed, Priority, Status};
 
 pub const DEFAULT_PROJECT: &str = "General";
@@ -32,8 +31,6 @@ pub enum StoreError {
     Edit(#[from] task::EditError),
     #[error("Cestino: {0}")]
     Trash(String),
-    #[error("{0}")]
-    Config(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,13 +89,6 @@ impl Group {
 }
 
 impl TaskEntry {
-    /// È assegnato ad `AI` (maiuscole indifferenti).
-    pub fn is_ai(&self) -> bool {
-        self.assigned
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(AI_ASSIGNEE))
-    }
-
     /// `completed` vince su `status`, che vince sulla priorità. L'assegnazione ad AI non sposta il task.
     pub fn group(&self) -> Group {
         if self.completed {
@@ -305,20 +295,6 @@ impl Store {
         })
     }
 
-    /// Imposta o svuota `status:`, con scrittura atomica.
-    pub fn set_status(&self, path: &Path, status: Option<Status>) -> Result<(), StoreError> {
-        self.edit(path, |content, title, created| {
-            task::set_status(content, status, title, created)
-        })
-    }
-
-    /// Imposta `ai_branch:`, con scrittura atomica.
-    pub fn set_ai_branch(&self, path: &Path, branch: &str) -> Result<(), StoreError> {
-        self.edit(path, |content, title, created| {
-            task::set_ai_branch(content, branch, title, created)
-        })
-    }
-
     /// Legge il file, applica `f(contenuto, titolo di fallback, data di fallback)` e riscrive.
     fn edit(
         &self,
@@ -329,57 +305,6 @@ impl Store {
         let meta = fs::metadata(path).ok();
         let updated = f(&content, &file_stem(path), file_date(meta.as_ref()))?;
         write_atomic(path, &updated)
-    }
-
-    /// Configurazione AI del progetto (`.project.yml`). Errore leggibile se manca, non è valida
-    /// o se `repo` non è un repository git.
-    pub fn project_config(&self, project: &Path) -> Result<ProjectConfig, StoreError> {
-        let path = project.join(config::CONFIG_FILE);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::Config(format!(
-                    "Manca {} nel progetto: crealo con `repo: <percorso del repository>`",
-                    config::CONFIG_FILE
-                )))
-            }
-            Err(e) => return Err(io_err(&path)(e)),
-        };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let cfg = config::parse(&text, home.as_deref()).map_err(StoreError::Config)?;
-        if !cfg.repo.join(".git").exists() {
-            return Err(StoreError::Config(format!(
-                "{}: {} non è un repository git",
-                config::CONFIG_FILE,
-                cfg.repo.display()
-            )));
-        }
-        Ok(cfg)
-    }
-
-    /// Un singolo task letto dal disco (mai un errore: un file illeggibile è `invalid`).
-    pub fn task(&self, path: &Path) -> TaskEntry {
-        load_task(path)
-    }
-
-    /// Aggiunge in fondo al corpo del task la sezione `## Report AI (<data>)` con `report`.
-    /// Il frontmatter non cambia.
-    pub fn append_report(
-        &self,
-        path: &Path,
-        today: NaiveDate,
-        report: &str,
-    ) -> Result<(), StoreError> {
-        let mut content = fs::read_to_string(path).map_err(io_err(path))?;
-        if !content.is_empty() && !content.ends_with('\n') {
-            content.push('\n');
-        }
-        content.push_str(&format!(
-            "\n## Report AI ({})\n\n{}\n",
-            today.format("%Y-%m-%d"),
-            report.trim()
-        ));
-        write_atomic(path, &content)
     }
 
     /// Contenuto grezzo del file, per l'anteprima. I byte non UTF-8 diventano `�`.
@@ -1020,8 +945,9 @@ mod tests {
             ]
         );
         assert_eq!(tasks[4].status, Some(Status::Working));
-        assert!(
-            tasks[0].is_ai() && !tasks[1].is_ai(),
+        assert_eq!(
+            tasks[0].assigned,
+            vec!["ai".to_string()],
             "l'assegnazione ad AI non sposta il task"
         );
     }
@@ -1056,62 +982,5 @@ mod tests {
             store.toggle_in_list(&rotto, ListField::Assigned, AI_ASSIGNEE),
             Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
         ));
-    }
-
-    #[test]
-    fn set_status_and_ai_branch_write_their_lines() {
-        let dir = fixture_root();
-        let a = dir.path().join("General/a.md");
-        let store = test_store(dir.path());
-        store.set_status(&a, Some(Status::Working)).unwrap();
-        store.set_ai_branch(&a, "ai/a").unwrap();
-        let content = fs::read_to_string(&a).unwrap();
-        assert!(
-            content.ends_with("status: working\nai_branch: ai/a\n---\n"),
-            "{content}"
-        );
-        let tasks = store.tasks(&dir.path().join("General")).unwrap();
-        assert_eq!(
-            tasks.iter().find(|t| t.path == a).unwrap().status,
-            Some(Status::Working)
-        );
-    }
-
-    #[test]
-    fn project_config_requires_file_and_git_repo() {
-        let dir = fixture_root();
-        let store = test_store(dir.path());
-        let general = dir.path().join("General");
-        let err = store.project_config(&general).unwrap_err().to_string();
-        assert!(err.contains(".project.yml"), "{err}");
-        let repo = crate::testutil::configure_project(&general);
-        assert_eq!(store.project_config(&general).unwrap().repo, repo);
-        fs::remove_dir(repo.join(".git")).unwrap();
-        let err = store.project_config(&general).unwrap_err().to_string();
-        assert!(err.contains("non è un repository git"), "{err}");
-        assert_eq!(
-            store.projects().unwrap().len(),
-            2,
-            ".repo e .project.yml sono nascosti"
-        );
-    }
-
-    #[test]
-    fn append_report_adds_dated_section_after_body() {
-        let dir = fixture_root();
-        let store = test_store(dir.path());
-        let a = dir.path().join("General/a.md");
-        store.append_report(&a, today(), "Fatto.\n\n").unwrap();
-        assert_eq!(
-            fs::read_to_string(&a).unwrap(),
-            "---\ntitle: comprare le crocchette\ncreated: 2026-01-01\ncompleted:\ntags: [gatto]\n---\n\n## Report AI (2026-12-10)\n\nFatto.\n"
-        );
-        let latte = dir.path().join("Spesa/latte.md");
-        fs::write(&latte, "senza a capo").unwrap();
-        store.append_report(&latte, today(), "ok").unwrap();
-        assert_eq!(
-            fs::read_to_string(&latte).unwrap(),
-            "senza a capo\n\n## Report AI (2026-12-10)\n\nok\n"
-        );
     }
 }

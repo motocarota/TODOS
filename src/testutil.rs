@@ -96,15 +96,3 @@ pub fn type_text(app: &mut App, text: &str) {
         app.handle_key(key(KeyCode::Char(ch)));
     }
 }
-
-/// Rende `project` un progetto configurato per gli agenti, con un repo git finto in
-/// `<root>/.repo` (nascosto, quindi non è un progetto). Restituisce il path del repo.
-pub fn configure_project(project: &Path) -> PathBuf {
-    let repo = project.parent().unwrap().join(".repo");
-    fs::create_dir_all(repo.join(".git")).unwrap();
-    write(
-        &project.join(".project.yml"),
-        &format!("repo: '{}'\n", repo.display()),
-    );
-    repo
-}

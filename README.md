@@ -64,8 +64,8 @@ TODOS_DIR=~/work-todos todos
 - **Tasks**: the selected project's tasks, grouped by priority (`HIGH`, `MEDIUM`, `LOW`), then
   the AI groups (`IN LAVORAZIONE`, `DA TESTARE`, see [AI agents](#ai-agents)), then the
   project's notes under `NOTE` (no checkbox), then completed tasks at the bottom under
-  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#AI`),
-  then whoever it is assigned to as `@name` (e.g. `@pippo`).
+  `COMPLETATI`. Each task and note shows its tags after the title as `#tag` (e.g. `#gatto`),
+  then whoever it is assigned to as `@name` (e.g. `@pippo`, `@AI`).
 - **Preview**: the raw content of the selected task or note file.
 
 ### Keys
@@ -77,7 +77,7 @@ TODOS_DIR=~/work-todos todos
 | `⏎` | On a project: open its tasks. On a task: open the file in Sublime Text |
 | `space` | Mark the task completed / not completed |
 | `p` | Cycle priority: MEDIUM → HIGH → LOW → MEDIUM |
-| `x` | Add / remove the `AI` tag (the task stays in its group) |
+| `x` | Assign to / unassign from `AI` in `assigned:` (the task stays in its group) |
 | `r` | Rename the selected task or note (changes `title:` only; the file name stays the same) |
 | `n` | New project (in the projects panel) or new task (elsewhere) |
 | `N` (shift-n) | New subtask of the selected task (tasks and preview panels) |
@@ -116,8 +116,7 @@ Free markdown body.
 | `assigned` | list, or comma-separated text; shown as `@name` | nobody |
 | `priority` | `high` / `medium` / `low` | `medium` |
 | `depends_on` (or `depends on`) | file names of tasks in the same project; `.md` is optional | no dependencies |
-| `status` | `working` / `review` / `failed` (set by the AI agent) | no status |
-| `ai_branch` | git branch with the AI agent's work (set by the agent) | none |
+| `status` | `working` / `review` / `failed`, written by whoever works on the task; the app only reads it | no status |
 
 Other fields are allowed and kept untouched. A file without frontmatter is still a task; the
 defaults above apply. If the YAML is invalid, the task shows a `⚠` and can't be completed or
@@ -176,43 +175,17 @@ Free markdown body.
 
 ## AI agents
 
-Claude Code can work on tasks by itself, one git worktree per task. It needs the `claude` CLI
-on your `PATH`.
+The app only assigns tasks; it doesn't start any agent. An agent (for example Claude Code
+running in the project's repository) works on the tasks assigned to it and records its
+progress in the task file:
 
-1. Configure the project once with a hidden `.project.yml` in its folder:
+1. Press `x` on a task to assign it to `AI` (`assigned: [AI]`, shown as `@AI`). The task stays
+   in its priority group. An `AI` tag in `tags:` doesn't count as an assignment.
+2. The agent writes `status: working` while it works on the task: the task moves to
+   `IN LAVORAZIONE` (`⟳`).
+3. When it is done, the agent writes `status: review` (and usually adds a report to the task
+   body): the task moves to `DA TESTARE`. `status: failed` also shows there, marked `✗`.
+4. You review the work and complete the task with `space`.
 
-   ```yaml
-   repo: ~/projects/TODOS            # required: the git repository to work on
-   base: main                        # optional: branch the work starts from (default: HEAD)
-   max_budget_usd: 5                 # optional: spending cap per run (default 5)
-   allowed_tools: ["Bash(cargo:*)"]  # optional: extra tools Claude may use without asking
-   ```
-
-2. Press `x` on a task to tag it `AI` (shown as `#AI`). Claude only works on tasks with this
-   tag.
-3. Start Claude from a terminal with `todos agent-run <task file>`. The task moves to
-   `IN LAVORAZIONE` (`⟳`). Claude works in `~/.cache/todos/worktrees/<project>/<task>` on
-   branch `ai/<task>` and commits there. Only one agent runs on a task at a time.
-4. When Claude finishes, its final answer is appended to the task as a `## Report AI` section
-   (what it did, what is missing, decisions taken) and the task moves to `DA TESTARE`. If the
-   run fails, the task is marked `✗`. The log is in `~/.cache/todos/logs/<project>-<task>.log`.
-5. Review the branch, merge it yourself, then complete the task with `space`. To run Claude
-   again, run `todos agent-run` again; this also restarts a run that was interrupted (for
-   example by a reboot) and left the task in `IN LAVORAZIONE`.
-
-Claude only works on the task you started, and only inside its worktree:
-
-- `todos agent-run` accepts only a task file directly inside a project folder of `~/.TODOS`
-  (not a note, not a file elsewhere) that has the `AI` tag.
-- Claude gets the task's text in its prompt and has no access to `~/.TODOS`: it can't read or
-  change other tasks, notes or `.project.yml`. Only `todos` writes the task file.
-- It runs with `--permission-mode acceptEdits` in the worktree, without your user settings
-  (`--setting-sources project`: no global permissions, hooks or plugins) and without MCP
-  servers. It may only run `git add/commit/status/diff/log` plus your `allowed_tools`;
-  `git push/merge/rebase/checkout/switch/worktree/branch` are always denied.
-
-The instructions Claude follows are in `~/.TODOS/AGENTS.md`, created on the first run. Edit
-it to change how agents work; the app never overwrites it.
-
-A task with `status: review` (set by hand) also shows under `DA TESTARE`, so the group works
-for human tasks too.
+`status` works for human tasks too: set `status: review` by hand to put a task under
+`DA TESTARE`.

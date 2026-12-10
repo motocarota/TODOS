@@ -19,8 +19,6 @@ pub struct Meta {
     pub depends_on: Vec<String>,
     /// Stato di lavorazione AI (`status:`).
     pub status: Option<Status>,
-    /// Branch git su cui lavora l'agente (`ai_branch:`), scritto da `todos agent-run`.
-    pub ai_branch: Option<String>,
 }
 
 /// Priorità di un task. Campo opzionale `priority:`; assente o sconosciuto = `Medium`.
@@ -72,8 +70,8 @@ impl Priority {
     }
 }
 
-/// Stato di lavorazione da parte di un agente AI. Campo opzionale `status:`;
-/// assente, vuoto o sconosciuto = nessuno stato.
+/// Stato di lavorazione (`status:`), scritto da chi lavora sul task fuori dall'app (per esempio
+/// un agente AI). L'app lo legge soltanto. Assente, vuoto o sconosciuto = nessuno stato.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
     /// Un agente ci sta lavorando.
@@ -91,14 +89,6 @@ impl Status {
             "review" => Some(Self::Review),
             "failed" => Some(Self::Failed),
             _ => None,
-        }
-    }
-
-    fn as_yaml(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::Review => "review",
-            Self::Failed => "failed",
         }
     }
 }
@@ -206,7 +196,6 @@ fn meta_from_mapping(map: &Mapping) -> Meta {
             .get("status")
             .and_then(scalar_to_string)
             .and_then(|s| Status::parse(&s)),
-        ai_branch: map.get("ai_branch").and_then(scalar_to_string),
     }
 }
 
@@ -358,45 +347,6 @@ pub fn set_title(
         fallback_title,
         fallback_created,
         |m| m.title.as_deref() == Some(title),
-    )
-}
-
-/// Imposta (`Some`) o svuota (`None`) `status:` modificando solo quella riga.
-pub fn set_status(
-    content: &str,
-    status: Option<Status>,
-    fallback_title: &str,
-    fallback_created: NaiveDate,
-) -> Result<String, EditError> {
-    let line = match status {
-        Some(s) => format!("status: {}", s.as_yaml()),
-        None => "status:".to_string(),
-    };
-    set_field(
-        content,
-        "status",
-        &line,
-        fallback_title,
-        fallback_created,
-        |m| m.status == status,
-    )
-}
-
-/// Imposta `ai_branch:` (il branch git su cui lavora l'agente) modificando solo quella riga.
-pub fn set_ai_branch(
-    content: &str,
-    branch: &str,
-    fallback_title: &str,
-    fallback_created: NaiveDate,
-) -> Result<String, EditError> {
-    let line = format!("ai_branch: {}", yaml_scalar(branch));
-    set_field(
-        content,
-        "ai_branch",
-        &line,
-        fallback_title,
-        fallback_created,
-        |m| m.ai_branch.as_deref() == Some(branch),
     )
 }
 
@@ -612,7 +562,6 @@ mod tests {
                 priority: Priority::Medium,
                 depends_on: vec![],
                 status: None,
-                ai_branch: None,
             }
         );
     }
@@ -942,10 +891,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_status_and_ai_branch() {
-        let m = valid("---\nstatus: Working\nai_branch: ai/torta\n---\n");
+    fn parses_status() {
+        let m = valid("---\nstatus: Working\n---\n");
         assert_eq!(m.status, Some(Status::Working));
-        assert_eq!(m.ai_branch.as_deref(), Some("ai/torta"));
         assert_eq!(
             valid("---\nstatus: review\n---\n").status,
             Some(Status::Review)
@@ -956,39 +904,6 @@ mod tests {
         );
         assert_eq!(valid("---\nstatus: boh\n---\n").status, None);
         assert_eq!(valid("---\nstatus:\n---\n").status, None);
-        assert_eq!(valid("---\ntitle: x\n---\n").ai_branch, None);
-    }
-
-    #[test]
-    fn set_status_touches_only_its_line() {
-        let original = "---\ntitle: Torta\ncompleted:\ntags: [AI]\n---\n\ncorpo\n";
-        let working = set_status(original, Some(Status::Working), "f", d(2026, 1, 1)).unwrap();
-        assert_eq!(
-            working,
-            "---\ntitle: Torta\ncompleted:\ntags: [AI]\nstatus: working\n---\n\ncorpo\n"
-        );
-        let review = set_status(&working, Some(Status::Review), "f", d(2026, 1, 1)).unwrap();
-        assert_eq!(review, working.replace("status: working", "status: review"));
-        let cleared = set_status(&review, None, "f", d(2026, 1, 1)).unwrap();
-        assert_eq!(cleared, working.replace("status: working", "status:"));
-        assert_eq!(
-            set_status("---\ntitle: [rotto\n---\n", None, "f", d(2026, 1, 1)),
-            Err(EditError::InvalidFrontmatter)
-        );
-    }
-
-    #[test]
-    fn set_ai_branch_adds_its_line() {
-        let out = set_ai_branch(
-            "---\ntitle: T\n---\ncorpo\n",
-            "ai/torta",
-            "f",
-            d(2026, 1, 1),
-        );
-        assert_eq!(
-            out.unwrap(),
-            "---\ntitle: T\nai_branch: ai/torta\n---\ncorpo\n"
-        );
     }
 
     #[test]

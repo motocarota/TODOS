@@ -22,7 +22,11 @@ pub fn write(path: &Path, content: &str) {
 
 /// Deleter per i test: cancella davvero invece di riempire il Cestino.
 pub fn remove_delete(path: &Path) -> Result<(), String> {
-    let result = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+    let result = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
     result.map_err(|e| e.to_string())
 }
 
@@ -46,7 +50,10 @@ pub fn fixture_root() -> tempfile::TempDir {
         &root.join("General/b.md"),
         "---\ntitle: comprare un gatto\ncreated: 2026-01-02\ncompleted: 2026-01-03\ntags: [gatto]\n---\n",
     );
-    write(&root.join("General/rotto.md"), "---\ntitle: [non chiuso\n---\n");
+    write(
+        &root.join("General/rotto.md"),
+        "---\ntitle: [non chiuso\n---\n",
+    );
     write(&root.join("Spesa/latte.md"), "latte intero\n");
     dir
 }

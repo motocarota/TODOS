@@ -7,6 +7,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::store::{ProjectSummary, Store, TaskEntry};
 
+const INVALID_YAML: &str =
+    "⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app";
+
 /// Apre un file in un editor esterno. In produzione: Sublime Text.
 pub trait Opener {
     fn open(&self, path: &Path) -> Result<(), String>;
@@ -110,13 +113,21 @@ impl App {
                 }
             }
             KeyCode::Char('n') => {
-                let kind = if in_tasks { InputKind::Task } else { InputKind::Project };
-                self.mode = Mode::Input { kind, buffer: String::new() };
+                let kind = if in_tasks {
+                    InputKind::Task
+                } else {
+                    InputKind::Project
+                };
+                self.mode = Mode::Input {
+                    kind,
+                    buffer: String::new(),
+                };
             }
             KeyCode::Char('d') => self.ask_delete(),
             KeyCode::Enter if in_tasks => self.open_selected_task(),
             KeyCode::Enter => self.enter_selected_project(),
             KeyCode::Char(' ') if in_tasks => self.toggle_selected(),
+            KeyCode::Char('p') if in_tasks => self.cycle_priority(),
             KeyCode::Char('h') if in_tasks => {
                 self.hide_completed = !self.hide_completed;
                 self.reload();
@@ -177,12 +188,17 @@ impl App {
     fn ask_delete(&mut self) {
         let request = match &self.view {
             View::Projects => self.projects.get(self.selected).map(|p| {
-                (p.path.clone(), format!("Spostare \"{}\" e {} task nel Cestino?", p.name, p.total))
+                (
+                    p.path.clone(),
+                    format!("Spostare \"{}\" e {} task nel Cestino?", p.name, p.total),
+                )
             }),
-            View::Tasks { .. } => self
-                .tasks
-                .get(self.selected)
-                .map(|t| (t.path.clone(), format!("Spostare \"{}\" nel Cestino?", t.title))),
+            View::Tasks { .. } => self.tasks.get(self.selected).map(|t| {
+                (
+                    t.path.clone(),
+                    format!("Spostare \"{}\" nel Cestino?", t.title),
+                )
+            }),
         };
         if let Some((target, prompt)) = request {
             self.mode = Mode::Confirm { target, prompt };
@@ -190,8 +206,13 @@ impl App {
     }
 
     fn enter_selected_project(&mut self) {
-        let Some(p) = self.projects.get(self.selected) else { return };
-        self.view = View::Tasks { project: p.path.clone(), name: p.name.clone() };
+        let Some(p) = self.projects.get(self.selected) else {
+            return;
+        };
+        self.view = View::Tasks {
+            project: p.path.clone(),
+            name: p.name.clone(),
+        };
         self.tasks.clear();
         self.reload_keeping(None, 0);
     }
@@ -203,7 +224,9 @@ impl App {
     }
 
     fn open_selected_task(&mut self) {
-        let Some(t) = self.tasks.get(self.selected) else { return };
+        let Some(t) = self.tasks.get(self.selected) else {
+            return;
+        };
         if let Err(e) = self.opener.open(&t.path) {
             self.status = Some(e);
         }
@@ -211,14 +234,32 @@ impl App {
 
     /// Dopo la spunta il cursore resta sulla stessa riga, così si possono spuntare più task di fila.
     fn toggle_selected(&mut self) {
-        let Some(t) = self.tasks.get(self.selected) else { return };
+        let Some(t) = self.tasks.get(self.selected) else {
+            return;
+        };
         if t.invalid {
-            self.status = Some("⚠ YAML non valido: correggi il file in Sublime prima di spuntarlo".into());
+            self.status = Some(INVALID_YAML.into());
             return;
         }
         let (path, done) = (t.path.clone(), !t.completed);
         match self.store.set_completed(&path, done, (self.clock)()) {
             Ok(()) => self.reload_keeping(None, self.selected),
+            Err(e) => self.status = Some(e.to_string()),
+        }
+    }
+
+    /// MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task, così si può premere `p` più volte di fila.
+    fn cycle_priority(&mut self) {
+        let Some(t) = self.tasks.get(self.selected) else {
+            return;
+        };
+        if t.invalid {
+            self.status = Some(INVALID_YAML.into());
+            return;
+        }
+        let (path, next) = (t.path.clone(), t.priority.next());
+        match self.store.set_priority(&path, next) {
+            Ok(()) => self.reload_keeping(Some(path), self.selected),
             Err(e) => self.status = Some(e.to_string()),
         }
     }
@@ -271,7 +312,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{app_with, fixture_root, press, type_text, FailingOpener, RecordingOpener};
+    use crate::testutil::{
+        app_with, fixture_root, press, type_text, FailingOpener, RecordingOpener,
+    };
     use ratatui::crossterm::event::{KeyCode::*, KeyModifiers};
     use std::fs;
 
@@ -306,12 +349,21 @@ mod tests {
         let dir = fixture_root();
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Enter]);
-        assert_eq!(app.view, View::Tasks { project: dir.path().join("Spesa"), name: "Spesa".into() });
+        assert_eq!(
+            app.view,
+            View::Tasks {
+                project: dir.path().join("Spesa"),
+                name: "Spesa".into()
+            }
+        );
         assert_eq!(app.tasks.len(), 1);
         assert_eq!(app.selected, 0);
         press(&mut app, &[Esc]);
         assert_eq!(app.view, View::Projects);
-        assert_eq!(app.selected, 1, "torna selezionato il progetto da cui si esce");
+        assert_eq!(
+            app.selected, 1,
+            "torna selezionato il progetto da cui si esce"
+        );
         press(&mut app, &[Enter, Backspace]);
         assert_eq!(app.view, View::Projects);
     }
@@ -367,7 +419,13 @@ mod tests {
         type_text(&mut app, "torta");
         fs::write(dir.path().join("General/nuovo.md"), "x").unwrap();
         app.reload();
-        assert_eq!(app.mode, Mode::Input { kind: InputKind::Task, buffer: "torta".into() });
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Task,
+                buffer: "torta".into()
+            }
+        );
         assert_eq!(app.tasks.len(), 4);
     }
 
@@ -389,10 +447,19 @@ mod tests {
         press(&mut app, &[Char(' ')]);
         let a = fs::read_to_string(dir.path().join("General/a.md")).unwrap();
         assert!(a.contains("completed: 2026-12-10\n"));
-        assert_eq!(task_titles(&app), vec!["rotto", "comprare le crocchette", "comprare un gatto"]);
+        assert_eq!(
+            task_titles(&app),
+            vec!["rotto", "comprare le crocchette", "comprare un gatto"]
+        );
         assert_eq!(app.selected, 0);
         press(&mut app, &[Down, Char(' ')]);
-        assert!(!app.tasks.iter().find(|t| t.title == "comprare le crocchette").unwrap().completed);
+        assert!(
+            !app.tasks
+                .iter()
+                .find(|t| t.title == "comprare le crocchette")
+                .unwrap()
+                .completed
+        );
     }
 
     #[test]
@@ -402,7 +469,10 @@ mod tests {
         let before = fs::read_to_string(dir.path().join("General/rotto.md")).unwrap();
         press(&mut app, &[Down, Char(' ')]);
         assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
-        assert_eq!(fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -431,7 +501,10 @@ mod tests {
         let dir = fixture_root();
         let mut app = open_general(dir.path(), FailingOpener);
         press(&mut app, &[Enter]);
-        assert_eq!(app.status.as_deref(), Some("Impossibile aprire Sublime Text"));
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Impossibile aprire Sublime Text")
+        );
     }
 
     #[test]
@@ -465,7 +538,13 @@ mod tests {
         press(&mut app, &[Char('n')]);
         type_text(&mut app, "Spesa");
         press(&mut app, &[Enter]);
-        assert_eq!(app.mode, Mode::Input { kind: InputKind::Project, buffer: "Spesa".into() });
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Project,
+                buffer: "Spesa".into()
+            }
+        );
         assert!(app.status.as_deref().unwrap().contains("esiste già"));
     }
 
@@ -526,7 +605,13 @@ mod tests {
         let mut app = open_general(dir.path(), RecordingOpener::default());
         press(&mut app, &[Char('n')]);
         app.handle_paste("latte\ndy");
-        assert_eq!(app.mode, Mode::Input { kind: InputKind::Task, buffer: "latte dy".into() });
+        assert_eq!(
+            app.mode,
+            Mode::Input {
+                kind: InputKind::Task,
+                buffer: "latte dy".into()
+            }
+        );
         assert_eq!(app.tasks.len(), 3);
     }
 
@@ -538,5 +623,50 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         assert!(!app.should_quit);
         assert!(dir.path().join("General/a.md").exists());
+    }
+
+    #[test]
+    fn p_cycles_priority_and_cursor_follows_task() {
+        let dir = fixture_root();
+        let a = dir.path().join("General/a.md");
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('p')]);
+        assert!(fs::read_to_string(&a).unwrap().contains("priority: high\n"));
+        assert_eq!(app.tasks[app.selected].path, a);
+        press(&mut app, &[Char('p')]);
+        assert!(fs::read_to_string(&a).unwrap().contains("priority: low\n"));
+        assert_eq!(
+            task_titles(&app),
+            vec!["rotto", "comprare le crocchette", "comprare un gatto"]
+        );
+        assert_eq!(app.selected, 1, "il cursore segue il task nel nuovo gruppo");
+        press(&mut app, &[Char('p')]);
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("priority: medium\n"));
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn p_on_invalid_task_explains_and_keeps_file() {
+        let dir = fixture_root();
+        let mut app = open_general(dir.path(), RecordingOpener::default());
+        let before = fs::read_to_string(dir.path().join("General/rotto.md")).unwrap();
+        press(&mut app, &[Down, Char('p')]);
+        assert!(app.status.as_deref().unwrap().contains("YAML non valido"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("General/rotto.md")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn p_in_projects_view_does_nothing() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Char('p')]);
+        assert_eq!(app.view, View::Projects);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.status, None);
     }
 }

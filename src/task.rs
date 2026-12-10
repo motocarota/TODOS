@@ -12,6 +12,56 @@ pub struct Meta {
     pub created: Option<NaiveDate>,
     pub completed: bool,
     pub tags: Vec<String>,
+    pub priority: Priority,
+}
+
+/// Priorità di un task. Campo opzionale `priority:`; assente o sconosciuto = `Medium`.
+/// L'ordine delle varianti è l'ordine di visualizzazione.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Priority {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
+
+impl Priority {
+    /// Legge un valore come `high`/`HIGH`/` Low `; qualunque altro valore = `None`.
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "high" => Some(Self::High),
+            "medium" => Some(Self::Medium),
+            "low" => Some(Self::Low),
+            _ => None,
+        }
+    }
+
+    /// Rotazione del tasto `p`: MEDIUM → HIGH → LOW → MEDIUM.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Medium => Self::High,
+            Self::High => Self::Low,
+            Self::Low => Self::Medium,
+        }
+    }
+
+    /// Etichetta per l'interfaccia.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Medium => "MEDIUM",
+            Self::Low => "LOW",
+        }
+    }
+
+    /// Valore scritto nel file.
+    fn as_yaml(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +99,11 @@ const BOM: char = '\u{feff}';
 
 /// Lunghezza in byte del BOM UTF-8 iniziale (0 se assente).
 fn bom_len(content: &str) -> usize {
-    if content.starts_with(BOM) { BOM.len_utf8() } else { 0 }
+    if content.starts_with(BOM) {
+        BOM.len_utf8()
+    } else {
+        0
+    }
 }
 
 fn locate_frontmatter(content: &str) -> Option<Frontmatter> {
@@ -59,11 +113,19 @@ fn locate_frontmatter(content: &str) -> Option<Frontmatter> {
     if !is_fence(first) || !first.ends_with('\n') {
         return None;
     }
-    let eol = if first.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let eol = if first.ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let yaml_start = skip + first.len();
     lines
         .find(|(_, line)| is_fence(line))
-        .map(|(at, _)| Frontmatter { yaml_start, close_start: skip + at, eol })
+        .map(|(at, _)| Frontmatter {
+            yaml_start,
+            close_start: skip + at,
+            eol,
+        })
 }
 
 pub fn parse_meta(content: &str) -> Parsed {
@@ -90,6 +152,11 @@ fn meta_from_mapping(map: &Mapping) -> Meta {
             .and_then(|s| parse_date(&s)),
         completed: map.get("completed").is_some_and(is_truthy),
         tags: map.get("tags").map(tags_from).unwrap_or_default(),
+        priority: map
+            .get("priority")
+            .and_then(scalar_to_string)
+            .and_then(|s| Priority::parse(&s))
+            .unwrap_or_default(),
     }
 }
 
@@ -137,7 +204,12 @@ pub fn render_new(title: &str, created: NaiveDate) -> String {
     render_frontmatter(title, created, None, "\n")
 }
 
-fn render_frontmatter(title: &str, created: NaiveDate, completed: Option<NaiveDate>, eol: &str) -> String {
+fn render_frontmatter(
+    title: &str,
+    created: NaiveDate,
+    completed: Option<NaiveDate>,
+    eol: &str,
+) -> String {
     let lines = [
         "---".to_string(),
         format!("title: {}", yaml_scalar(title)),
@@ -160,7 +232,7 @@ fn completed_line(completed: Option<NaiveDate>) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
-    #[error("⚠ YAML non valido: correggi il file in Sublime prima di spuntarlo")]
+    #[error("⚠ YAML non valido: correggi il file in Sublime prima di modificarlo dall'app")]
     InvalidFrontmatter,
     #[error("non riesco a modificare `completed:` senza rischiare di rovinare il file")]
     UnsafeEdit,
@@ -175,44 +247,91 @@ pub fn set_completed(
     fallback_title: &str,
     fallback_created: NaiveDate,
 ) -> Result<String, EditError> {
-    let updated = match locate_frontmatter(content) {
+    let line = completed_line(completed);
+    set_field(
+        content,
+        "completed",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.completed == completed.is_some(),
+    )
+}
+
+/// Imposta `priority:` modificando solo quella riga (stesse regole di `set_completed`).
+pub fn set_priority(
+    content: &str,
+    priority: Priority,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+) -> Result<String, EditError> {
+    let line = format!("priority: {}", priority.as_yaml());
+    set_field(
+        content,
+        "priority",
+        &line,
+        fallback_title,
+        fallback_created,
+        |m| m.priority == priority,
+    )
+}
+
+/// Sostituisce (o aggiunge prima del `---` di chiusura) la riga `<key>:` con `line`.
+/// Se il file non ha frontmatter, ne aggiunge uno di default prima di farlo.
+/// `check` verifica che il risultato si rilegga con lo stato voluto: altrimenti `UnsafeEdit`.
+fn set_field(
+    content: &str,
+    key: &str,
+    line: &str,
+    fallback_title: &str,
+    fallback_created: NaiveDate,
+    check: impl Fn(&Meta) -> bool,
+) -> Result<String, EditError> {
+    let with_frontmatter;
+    let content = match locate_frontmatter(content) {
+        Some(_) if parse_meta(content) == Parsed::Invalid => {
+            return Err(EditError::InvalidFrontmatter);
+        }
+        Some(_) => content,
         None => {
             // Il BOM, se c'è, resta in testa al file; il frontmatter va subito dopo.
             let (bom, body) = content.split_at(bom_len(content));
             let mut out = bom.to_string();
-            out.push_str(&render_frontmatter(fallback_title, fallback_created, completed, "\n"));
+            out.push_str(&render_frontmatter(
+                fallback_title,
+                fallback_created,
+                None,
+                "\n",
+            ));
             out.push_str(body);
-            out
-        }
-        Some(fm) => {
-            if parse_meta(content) == Parsed::Invalid {
-                return Err(EditError::InvalidFrontmatter);
-            }
-            replace_completed_line(content, &fm, completed)
+            with_frontmatter = out;
+            &with_frontmatter
         }
     };
+    let fm = locate_frontmatter(content).ok_or(EditError::UnsafeEdit)?;
+    let updated = replace_line(content, &fm, key, line);
     // Rete di sicurezza: il risultato deve rileggersi con lo stato richiesto.
     match parse_meta(&updated) {
-        Parsed::Valid(meta) if meta.completed == completed.is_some() => Ok(updated),
+        Parsed::Valid(meta) if check(&meta) => Ok(updated),
         _ => Err(EditError::UnsafeEdit),
     }
 }
 
-fn replace_completed_line(content: &str, fm: &Frontmatter, completed: Option<NaiveDate>) -> String {
-    let new_line = completed_line(completed);
+fn replace_line(content: &str, fm: &Frontmatter, key: &str, new_line: &str) -> String {
+    let prefix = format!("{key}:");
     let yaml = &content[fm.yaml_start..fm.close_start];
     let mut out = String::with_capacity(content.len() + new_line.len() + 2);
-    match lines_with_offsets(yaml).find(|(_, line)| line.starts_with("completed:")) {
-        Some((offset, line)) => {
+    match lines_with_offsets(yaml).find(|(_, l)| l.starts_with(&prefix)) {
+        Some((offset, l)) => {
             let start = fm.yaml_start + offset;
-            let end = start + line.trim_end_matches(['\r', '\n']).len();
+            let end = start + l.trim_end_matches(['\r', '\n']).len();
             out.push_str(&content[..start]);
-            out.push_str(&new_line);
+            out.push_str(new_line);
             out.push_str(&content[end..]);
         }
         None => {
             out.push_str(&content[..fm.close_start]);
-            out.push_str(&new_line);
+            out.push_str(new_line);
             out.push_str(fm.eol);
             out.push_str(&content[fm.close_start..]);
         }
@@ -278,6 +397,7 @@ mod tests {
                 created: Some(d(2026, 12, 10)),
                 completed: true,
                 tags: vec!["dolci".into(), "sabato".into()],
+                priority: Priority::Medium,
             }
         );
     }
@@ -306,7 +426,10 @@ mod tests {
 
     #[test]
     fn invalid_yaml_is_invalid() {
-        assert_eq!(parse_meta("---\ntitle: [non chiuso\n---\n"), Parsed::Invalid);
+        assert_eq!(
+            parse_meta("---\ntitle: [non chiuso\n---\n"),
+            Parsed::Invalid
+        );
         assert_eq!(parse_meta("---\n- una\n- lista\n---\n"), Parsed::Invalid);
     }
 
@@ -320,7 +443,14 @@ mod tests {
 
     #[test]
     fn render_new_round_trips_yaml_special_titles() {
-        for title in ["fattura: tizio", "#urgente", "2026", "l'apice \"doppio\"", "- trattino", "yes"] {
+        for title in [
+            "fattura: tizio",
+            "#urgente",
+            "2026",
+            "l'apice \"doppio\"",
+            "- trattino",
+            "yes",
+        ] {
             let m = valid(&render_new(title, d(2026, 12, 10)));
             assert_eq!(m.title.as_deref(), Some(title), "titolo {title:?}");
             assert_eq!(m.created, Some(d(2026, 12, 10)));
@@ -330,8 +460,14 @@ mod tests {
 
     #[test]
     fn slugify_cases() {
-        assert_eq!(slugify("Torta Margherita").as_deref(), Some("torta-margherita"));
-        assert_eq!(slugify("Caffè & cornetto!").as_deref(), Some("caffe-cornetto"));
+        assert_eq!(
+            slugify("Torta Margherita").as_deref(),
+            Some("torta-margherita")
+        );
+        assert_eq!(
+            slugify("Caffè & cornetto!").as_deref(),
+            Some("caffe-cornetto")
+        );
         assert_eq!(slugify("  Città 2  ").as_deref(), Some("citta-2"));
         assert_eq!(slugify("a/b"), Some("a-b".to_string()));
         assert_eq!(slugify("  --  "), None);
@@ -353,7 +489,10 @@ mod tests {
     fn toggle_only_touches_completed_line() {
         let original = "---\n# nota\ntitle: Torta\ncompleted:\npriorita: alta\ntags: [a]\n---\n\ncorpo *libero*\n";
         let done = set(original, true).unwrap();
-        assert_eq!(done, original.replace("completed:\n", "completed: 2026-12-10\n"));
+        assert_eq!(
+            done,
+            original.replace("completed:\n", "completed: 2026-12-10\n")
+        );
         assert_eq!(set(&done, false).unwrap(), original);
     }
 
@@ -361,7 +500,10 @@ mod tests {
     fn toggle_preserves_crlf_and_extra_fields() {
         let original = "---\r\ntitle: x\r\ncompleted:\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n";
         let done = set(original, true).unwrap();
-        assert_eq!(done, "---\r\ntitle: x\r\ncompleted: 2026-12-10\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n");
+        assert_eq!(
+            done,
+            "---\r\ntitle: x\r\ncompleted: 2026-12-10\r\nfoo: bar # commento\r\n---\r\ncorpo\r\n"
+        );
         assert_eq!(set(&done, false).unwrap(), original);
     }
 
@@ -384,14 +526,20 @@ mod tests {
 
     #[test]
     fn invalid_frontmatter_is_refused() {
-        assert_eq!(set("---\ntitle: [x\n---\n", true), Err(EditError::InvalidFrontmatter));
+        assert_eq!(
+            set("---\ntitle: [x\n---\n", true),
+            Err(EditError::InvalidFrontmatter)
+        );
     }
 
     #[test]
     fn multiline_completed_value_is_refused_not_corrupted() {
         // `completed:` seguito da una lista su più righe: svuotare solo la prima riga
         // non toglie la spunta, quindi la rete di sicurezza deve rifiutare la modifica.
-        assert_eq!(set("---\ncompleted:\n  - x\n---\n", false), Err(EditError::UnsafeEdit));
+        assert_eq!(
+            set("---\ncompleted:\n  - x\n---\n", false),
+            Err(EditError::UnsafeEdit)
+        );
     }
 
     #[test]
@@ -404,9 +552,82 @@ mod tests {
     #[test]
     fn bom_file_toggle_keeps_bom_and_single_frontmatter() {
         let done = set("\u{feff}---\ntitle: X\ncompleted:\n---\nbody\n", true).unwrap();
-        assert_eq!(done, "\u{feff}---\ntitle: X\ncompleted: 2026-12-10\n---\nbody\n");
+        assert_eq!(
+            done,
+            "\u{feff}---\ntitle: X\ncompleted: 2026-12-10\n---\nbody\n"
+        );
         let done = set("\u{feff}solo corpo\n", true).unwrap();
-        assert!(done.starts_with("\u{feff}---\ntitle: fallback\n"), "{done:?}");
+        assert!(
+            done.starts_with("\u{feff}---\ntitle: fallback\n"),
+            "{done:?}"
+        );
         assert!(done.ends_with("---\nsolo corpo\n"), "{done:?}");
+    }
+
+    #[test]
+    fn priority_is_parsed_case_insensitively_with_medium_default() {
+        assert_eq!(valid("---\npriority: high\n---\n").priority, Priority::High);
+        assert_eq!(valid("---\npriority: HIGH\n---\n").priority, Priority::High);
+        assert_eq!(
+            valid("---\npriority: ' Low '\n---\n").priority,
+            Priority::Low
+        );
+        assert_eq!(
+            valid("---\npriority: Medium\n---\n").priority,
+            Priority::Medium
+        );
+        assert_eq!(valid("---\npriority:\n---\n").priority, Priority::Medium);
+        assert_eq!(
+            valid("---\npriority: urgente\n---\n").priority,
+            Priority::Medium
+        );
+        assert_eq!(valid("---\ntitle: x\n---\n").priority, Priority::Medium);
+        assert_eq!(valid("niente frontmatter\n").priority, Priority::Medium);
+    }
+
+    #[test]
+    fn priority_cycles_medium_high_low() {
+        assert_eq!(Priority::Medium.next(), Priority::High);
+        assert_eq!(Priority::High.next(), Priority::Low);
+        assert_eq!(Priority::Low.next(), Priority::Medium);
+        assert_eq!(Priority::High.label(), "HIGH");
+    }
+
+    fn set_prio(content: &str, p: Priority) -> Result<String, EditError> {
+        set_priority(content, p, "fallback", d(2026, 1, 1))
+    }
+
+    #[test]
+    fn set_priority_only_touches_priority_line() {
+        let original = "---\n# nota\ntitle: x\npriority: HIGH\ncompleted:\n---\ncorpo\n";
+        let low = set_prio(original, Priority::Low).unwrap();
+        assert_eq!(low, original.replace("priority: HIGH\n", "priority: low\n"));
+    }
+
+    #[test]
+    fn set_priority_inserts_missing_line_and_keeps_crlf() {
+        let done = set_prio("---\r\ntitle: x\r\n---\r\ncorpo\r\n", Priority::High).unwrap();
+        assert_eq!(
+            done,
+            "---\r\ntitle: x\r\npriority: high\r\n---\r\ncorpo\r\n"
+        );
+    }
+
+    #[test]
+    fn set_priority_adds_frontmatter_when_missing() {
+        let done = set_prio("solo corpo\n", Priority::High).unwrap();
+        assert_eq!(
+            done,
+            "---\ntitle: fallback\ncreated: 2026-01-01\ncompleted:\ntags: []\npriority: high\n---\nsolo corpo\n"
+        );
+        assert!(!valid(&done).completed);
+    }
+
+    #[test]
+    fn set_priority_refuses_invalid_yaml() {
+        assert_eq!(
+            set_prio("---\ntitle: [x\n---\n", Priority::High),
+            Err(EditError::InvalidFrontmatter)
+        );
     }
 }

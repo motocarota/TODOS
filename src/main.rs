@@ -8,7 +8,9 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use notify_debouncer_mini::notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult};
-use ratatui::crossterm::event::{self as term, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, KeyEvent};
+use ratatui::crossterm::event::{
+    self as term, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, KeyEvent,
+};
 use ratatui::crossterm::execute;
 
 use todos::app::{App, Opener};
@@ -78,11 +80,14 @@ fn run(store: Store, root: &Path) -> Result<(), Box<dyn Error>> {
 
     // Il watcher non è essenziale: se non parte, l'app funziona lo stesso senza ricarica automatica.
     let fs_tx = tx.clone();
-    let _debouncer = match new_debouncer(Duration::from_millis(200), move |res: DebounceEventResult| {
-        if res.is_ok() {
-            let _ = fs_tx.send(Event::Fs);
-        }
-    }) {
+    let _debouncer = match new_debouncer(
+        Duration::from_millis(200),
+        move |res: DebounceEventResult| {
+            if res.is_ok() {
+                let _ = fs_tx.send(Event::Fs);
+            }
+        },
+    ) {
         Ok(mut debouncer) => match debouncer.watcher().watch(root, RecursiveMode::Recursive) {
             Ok(()) => Some(debouncer),
             Err(e) => {

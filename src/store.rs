@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDate};
 
-use crate::task::{self, Parsed};
+use crate::task::{self, Parsed, Priority};
 
 pub const DEFAULT_PROJECT: &str = "General";
 
@@ -42,6 +42,7 @@ pub struct TaskEntry {
     pub created: NaiveDate,
     pub completed: bool,
     pub tags: Vec<String>,
+    pub priority: Priority,
     /// Frontmatter illeggibile: mostrato con ⚠, spunta disabilitata.
     pub invalid: bool,
 }
@@ -85,14 +86,23 @@ impl Store {
         Ok(out)
     }
 
-    /// Task di un progetto: prima gli aperti, poi i completati; dentro ciascun gruppo per `created`, poi per path.
+    /// Task di un progetto: prima gli aperti per priorità (HIGH, MEDIUM, LOW), poi i completati;
+    /// a parità, per `created` e poi per path.
     pub fn tasks(&self, project: &Path) -> Result<Vec<TaskEntry>, StoreError> {
         let mut out: Vec<TaskEntry> = visible_entries(project)?
             .into_iter()
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md"))
             .map(|p| load_task(&p))
             .collect();
-        out.sort_by(|a, b| (a.completed, a.created, &a.path).cmp(&(b.completed, b.created, &b.path)));
+        out.sort_by_key(|t| {
+            // Tra i completati la priorità non conta.
+            let rank = if t.completed {
+                Priority::Medium
+            } else {
+                t.priority
+            };
+            (t.completed, rank, t.created, t.path.clone())
+        });
         Ok(out)
     }
 
@@ -100,7 +110,9 @@ impl Store {
     pub fn create_project(&self, name: &str) -> Result<PathBuf, StoreError> {
         let name = name.trim();
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
-            return Err(StoreError::InvalidName(format!("Nome progetto non valido: {name:?}")));
+            return Err(StoreError::InvalidName(format!(
+                "Nome progetto non valido: {name:?}"
+            )));
         }
         let path = self.root.join(name);
         if path.exists() {
@@ -111,16 +123,29 @@ impl Store {
     }
 
     /// Crea `<progetto>/<slug>.md` (o `-2`, `-3`, … se esiste già) con il frontmatter iniziale.
-    pub fn create_task(&self, project: &Path, title: &str, today: NaiveDate) -> Result<PathBuf, StoreError> {
+    pub fn create_task(
+        &self,
+        project: &Path,
+        title: &str,
+        today: NaiveDate,
+    ) -> Result<PathBuf, StoreError> {
         let title = title.trim();
         let slug = task::slugify(title)
             .ok_or_else(|| StoreError::InvalidName(format!("Titolo non valido: {title:?}")))?;
         let content = task::render_new(title, today);
         let mut n: u32 = 1;
         loop {
-            let name = if n == 1 { format!("{slug}.md") } else { format!("{slug}-{n}.md") };
+            let name = if n == 1 {
+                format!("{slug}.md")
+            } else {
+                format!("{slug}-{n}.md")
+            };
             let path = project.join(name);
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
                 Ok(mut file) => {
                     file.write_all(content.as_bytes()).map_err(io_err(&path))?;
                     return Ok(path);
@@ -132,10 +157,33 @@ impl Store {
     }
 
     /// Spunta (`done = true`, `completed: <today>`) o toglie la spunta, con scrittura atomica.
-    pub fn set_completed(&self, path: &Path, done: bool, today: NaiveDate) -> Result<(), StoreError> {
+    pub fn set_completed(
+        &self,
+        path: &Path,
+        done: bool,
+        today: NaiveDate,
+    ) -> Result<(), StoreError> {
         let content = fs::read_to_string(path).map_err(io_err(path))?;
         let meta = fs::metadata(path).ok();
-        let updated = task::set_completed(&content, done.then_some(today), &file_stem(path), file_date(meta.as_ref()))?;
+        let updated = task::set_completed(
+            &content,
+            done.then_some(today),
+            &file_stem(path),
+            file_date(meta.as_ref()),
+        )?;
+        write_atomic(path, &updated)
+    }
+
+    /// Imposta la priorità modificando solo la riga `priority:`, con scrittura atomica.
+    pub fn set_priority(&self, path: &Path, priority: Priority) -> Result<(), StoreError> {
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        let meta = fs::metadata(path).ok();
+        let updated = task::set_priority(
+            &content,
+            priority,
+            &file_stem(path),
+            file_date(meta.as_ref()),
+        )?;
         write_atomic(path, &updated)
     }
 
@@ -150,7 +198,10 @@ fn trash_delete(path: &Path) -> Result<(), String> {
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
-    move |source| StoreError::Io { path: path.to_path_buf(), source }
+    move |source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 /// Scrive in `.<nome>.tmp` (nascosto, quindi ignorato dall'elenco) e poi fa `rename` sopra l'originale.
@@ -178,11 +229,15 @@ fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn file_stem(path: &Path) -> String {
-    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Data di creazione del file (fallback: modifica, poi oggi).
@@ -207,6 +262,7 @@ fn load_task(path: &Path) -> TaskEntry {
             created: m.created.unwrap_or(date),
             completed: m.completed,
             tags: m.tags,
+            priority: m.priority,
             invalid: false,
             path,
         },
@@ -215,6 +271,7 @@ fn load_task(path: &Path) -> TaskEntry {
             created: date,
             completed: false,
             tags: Vec::new(),
+            priority: Priority::Medium,
             invalid: true,
             path,
         },
@@ -249,17 +306,27 @@ mod tests {
         fs::create_dir(root.join(".nascosto")).unwrap();
         write(&root.join("note.txt"), "non è un progetto");
         let projects = test_store(root).projects().unwrap();
-        let summary: Vec<(&str, usize, usize)> =
-            projects.iter().map(|p| (p.name.as_str(), p.open, p.total)).collect();
-        assert_eq!(summary, vec![("General", 2, 3), ("alfa", 0, 0), ("Spesa", 1, 1)]);
+        let summary: Vec<(&str, usize, usize)> = projects
+            .iter()
+            .map(|p| (p.name.as_str(), p.open, p.total))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("General", 2, 3), ("alfa", 0, 0), ("Spesa", 1, 1)]
+        );
         assert_eq!(projects[0].path, root.join("General"));
     }
 
     #[test]
     fn tasks_are_ordered_open_first_then_by_created() {
         let dir = fixture_root();
-        let tasks = test_store(dir.path()).tasks(&dir.path().join("General")).unwrap();
-        assert_eq!(titles(&tasks), vec!["comprare le crocchette", "rotto", "comprare un gatto"]);
+        let tasks = test_store(dir.path())
+            .tasks(&dir.path().join("General"))
+            .unwrap();
+        assert_eq!(
+            titles(&tasks),
+            vec!["comprare le crocchette", "rotto", "comprare un gatto"]
+        );
         assert_eq!(tasks[0].tags, vec!["gatto".to_string()]);
         assert!(tasks[1].invalid && !tasks[1].completed);
         assert!(tasks[2].completed);
@@ -268,7 +335,9 @@ mod tests {
     #[test]
     fn task_without_frontmatter_uses_file_defaults() {
         let dir = fixture_root();
-        let tasks = test_store(dir.path()).tasks(&dir.path().join("Spesa")).unwrap();
+        let tasks = test_store(dir.path())
+            .tasks(&dir.path().join("Spesa"))
+            .unwrap();
         assert_eq!(tasks.len(), 1);
         let t = &tasks[0];
         assert_eq!(t.title, "latte");
@@ -305,9 +374,15 @@ mod tests {
         assert_eq!(path, dir.path().join("DNNR"));
         assert!(path.is_dir());
         for bad in ["", "   ", "a/b", ".nascosto"] {
-            assert!(matches!(store.create_project(bad), Err(StoreError::InvalidName(_))), "{bad:?}");
+            assert!(
+                matches!(store.create_project(bad), Err(StoreError::InvalidName(_))),
+                "{bad:?}"
+            );
         }
-        assert!(matches!(store.create_project("DNNR"), Err(StoreError::AlreadyExists(_))));
+        assert!(matches!(
+            store.create_project("DNNR"),
+            Err(StoreError::AlreadyExists(_))
+        ));
     }
 
     #[test]
@@ -315,17 +390,31 @@ mod tests {
         let dir = fixture_root();
         let store = test_store(dir.path());
         let general = dir.path().join("General");
-        let first = store.create_task(&general, " Torta Margherita ", today()).unwrap();
-        let second = store.create_task(&general, "torta margherita!", today()).unwrap();
-        let third = store.create_task(&general, "Torta margherita", today()).unwrap();
+        let first = store
+            .create_task(&general, " Torta Margherita ", today())
+            .unwrap();
+        let second = store
+            .create_task(&general, "torta margherita!", today())
+            .unwrap();
+        let third = store
+            .create_task(&general, "Torta margherita", today())
+            .unwrap();
         assert_eq!(first, general.join("torta-margherita.md"));
         assert_eq!(second, general.join("torta-margherita-2.md"));
         assert_eq!(third, general.join("torta-margherita-3.md"));
-        let task = store.tasks(&general).unwrap().into_iter().find(|t| t.path == first).unwrap();
+        let task = store
+            .tasks(&general)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.path == first)
+            .unwrap();
         assert_eq!(task.title, "Torta Margherita");
         assert_eq!(task.created, today());
         assert!(!task.completed);
-        assert!(matches!(store.create_task(&general, " !! ", today()), Err(StoreError::InvalidName(_))));
+        assert!(matches!(
+            store.create_task(&general, " !! ", today()),
+            Err(StoreError::InvalidName(_))
+        ));
     }
 
     #[test]
@@ -334,7 +423,9 @@ mod tests {
         let store = test_store(dir.path());
         let a = dir.path().join("General/a.md");
         store.set_completed(&a, true, today()).unwrap();
-        assert!(fs::read_to_string(&a).unwrap().contains("completed: 2026-12-10\n"));
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("completed: 2026-12-10\n"));
         store.set_completed(&a, false, today()).unwrap();
         assert!(fs::read_to_string(&a).unwrap().contains("completed:\ntags"));
         let leftovers: Vec<_> = fs::read_dir(dir.path().join("General"))
@@ -364,7 +455,10 @@ mod tests {
         let rotto = dir.path().join("General/rotto.md");
         let before = fs::read_to_string(&rotto).unwrap();
         let err = store.set_completed(&rotto, true, today()).unwrap_err();
-        assert!(matches!(err, StoreError::Edit(task::EditError::InvalidFrontmatter)));
+        assert!(matches!(
+            err,
+            StoreError::Edit(task::EditError::InvalidFrontmatter)
+        ));
         assert_eq!(fs::read_to_string(&rotto).unwrap(), before);
     }
 
@@ -386,9 +480,16 @@ mod tests {
         write(&real, "---\ntitle: vero\ncompleted:\n---\n");
         let link = dir.path().join("General/link.md");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        test_store(dir.path()).set_completed(&link, true, today()).unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert!(fs::read_to_string(&real).unwrap().contains("completed: 2026-12-10"));
+        test_store(dir.path())
+            .set_completed(&link, true, today())
+            .unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::read_to_string(&real)
+            .unwrap()
+            .contains("completed: 2026-12-10"));
     }
 
     #[test]
@@ -397,7 +498,64 @@ mod tests {
         let dir = fixture_root();
         let a = dir.path().join("General/a.md");
         fs::set_permissions(&a, fs::Permissions::from_mode(0o600)).unwrap();
-        test_store(dir.path()).set_completed(&a, true, today()).unwrap();
-        assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
+        test_store(dir.path())
+            .set_completed(&a, true, today())
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn open_tasks_are_ordered_by_priority_then_created() {
+        let dir = fixture_root();
+        let general = dir.path().join("General");
+        write(
+            &general.join("basso.md"),
+            "---\ntitle: basso\ncreated: 2025-01-01\npriority: low\n---\n",
+        );
+        write(
+            &general.join("alto.md"),
+            "---\ntitle: alto\ncreated: 2026-06-01\npriority: HIGH\n---\n",
+        );
+        write(
+            &general.join("fatto-alto.md"),
+            "---\ntitle: fatto alto\ncreated: 2025-01-01\ncompleted: x\npriority: high\n---\n",
+        );
+        let tasks = test_store(dir.path()).tasks(&general).unwrap();
+        assert_eq!(
+            titles(&tasks),
+            vec![
+                "alto",
+                "comprare le crocchette",
+                "rotto",
+                "basso",
+                "fatto alto",
+                "comprare un gatto"
+            ]
+        );
+        assert_eq!(tasks[0].priority, task::Priority::High);
+        assert_eq!(tasks[1].priority, task::Priority::Medium);
+        assert_eq!(tasks[3].priority, task::Priority::Low);
+    }
+
+    #[test]
+    fn set_priority_writes_only_that_line() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        let before = fs::read_to_string(&a).unwrap();
+        store.set_priority(&a, task::Priority::High).unwrap();
+        let after = fs::read_to_string(&a).unwrap();
+        assert_eq!(
+            after,
+            before.replace("tags: [gatto]\n", "tags: [gatto]\npriority: high\n")
+        );
+        let rotto = dir.path().join("General/rotto.md");
+        assert!(matches!(
+            store.set_priority(&rotto, task::Priority::High),
+            Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
+        ));
     }
 }

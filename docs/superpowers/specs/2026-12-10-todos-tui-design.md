@@ -56,6 +56,7 @@ Corpo libero in markdown.
 | `created` | data `YYYY-MM-DD` | data di creazione del file (fallback: mtime) |
 | `completed` | data `YYYY-MM-DD` o vuoto | non completato; qualunque valore non vuoto = completato |
 | `tags` | lista di stringhe | lista vuota |
+| `priority` | `high` / `medium` / `low` (maiuscole indifferenti) | `medium`; anche se vuoto o sconosciuto |
 
 Altri campi YAML sono ammessi: ignorati in lettura, preservati in scrittura.
 
@@ -71,6 +72,9 @@ di chiusura. Altrimenti l'intero file è corpo.
 
 ### Scrittura chirurgica
 
+- **Priorità (tasto `p`):** sostituisce solo la riga `priority:` con `priority: high|medium|low`
+  (in minuscolo), oppure la aggiunge prima del `---` di chiusura. Valgono le stesse regole della spunta.
+  I task creati dall'app non hanno la riga `priority:`, perché il campo è implicito.
 - **Spunta come completato:** imposta `completed: <oggi>`. **Rimuovi la spunta:** imposta `completed:`.
 - Si modifica solo la riga `completed:` del frontmatter. Se manca, viene aggiunta prima
   del `---` di chiusura. Se il frontmatter non esiste, viene aggiunto in testa al file
@@ -127,13 +131,17 @@ di aiuto con i tasti e una riga di stato per conferme ed errori, che si svuota a
    [ ] comprare le crocchette     #gatto
    [x] comprare un gatto          #gatto
 
- ␣ completa  ⏎ apri in Sublime  n nuovo  d elimina  h nascondi completati  esc indietro
+ ␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h nascondi completati  esc indietro  q esci
 ```
 
-- Prima vengono i non completati, poi i completati. All'interno di ciascun gruppo l'ordine
-  è per `created` crescente, poi per nome del file.
+- I task aperti sono raggruppati per priorità sotto le intestazioni `HIGH`, `MEDIUM` e `LOW`.
+  I completati vanno tutti in fondo, sotto `COMPLETATI`, qualunque sia la loro priorità. Dentro ogni
+  gruppo l'ordine è per `created` crescente, poi per nome del file. I gruppi vuoti non compaiono e le
+  intestazioni non si possono selezionare.
 - I tag compaiono come `#tag` dopo il titolo, solo in visualizzazione.
-- `spazio` alterna lo stato completato (scrittura chirurgica).
+- `spazio` alterna lo stato completato (scrittura chirurgica). Il cursore resta sulla stessa riga.
+- `p` cambia la priorità a rotazione: MEDIUM → HIGH → LOW → MEDIUM. Il cursore segue il task nel
+  nuovo gruppo. È disabilitato sui task con `⚠`.
 - `⏎` esegue `open -a "Sublime Text" <path>`. La TUI resta attiva. Se il comando fallisce,
   compare un errore nella riga di stato.
 - `n` apre l'input inline "Nuovo task:". `⏎` crea il file e si resta nella lista, con la

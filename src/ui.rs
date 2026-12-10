@@ -7,6 +7,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{App, InputKind, Mode, View};
+use crate::store::TaskEntry;
 
 pub fn render(frame: &mut Frame, app: &App) {
     let [title_area, list_area, status_area, help_area] = Layout::vertical([
@@ -26,21 +27,24 @@ pub fn render(frame: &mut Frame, app: &App) {
         title_area,
     );
 
-    let items = match app.view {
-        View::Projects => project_items(app),
-        View::Tasks { .. } => task_items(app),
+    let (items, selected_row) = match app.view {
+        View::Projects => (project_items(app), app.selected),
+        View::Tasks { .. } => task_rows(app),
     };
     if items.is_empty() {
         let hint = match app.view {
             View::Projects => "  Nessun progetto: premi n per crearne uno",
             View::Tasks { .. } => "  Nessun task: premi n per crearne uno",
         };
-        frame.render_widget(Paragraph::new(hint).style(Style::new().fg(Color::DarkGray)), list_area);
+        frame.render_widget(
+            Paragraph::new(hint).style(Style::new().fg(Color::DarkGray)),
+            list_area,
+        );
     } else {
         let list = List::new(items)
             .highlight_symbol("> ")
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        let mut state = ListState::default().with_selected(Some(app.selected));
+        let mut state = ListState::default().with_selected(Some(selected_row));
         frame.render_stateful_widget(list, list_area, &mut state);
     }
 
@@ -49,32 +53,69 @@ pub fn render(frame: &mut Frame, app: &App) {
 }
 
 fn project_items(app: &App) -> Vec<ListItem<'static>> {
-    let width = app.projects.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+    let width = app
+        .projects
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
     app.projects
         .iter()
-        .map(|p| ListItem::new(format!("{:<width$}  {:>3}/{} task", p.name, p.open, p.total)))
+        .map(|p| {
+            ListItem::new(format!(
+                "{:<width$}  {:>3}/{} task",
+                p.name, p.open, p.total
+            ))
+        })
         .collect()
 }
 
-fn task_items(app: &App) -> Vec<ListItem<'static>> {
-    app.tasks
-        .iter()
-        .map(|t| {
-            let mut spans = vec![Span::raw(if t.completed { "[x] " } else { "[ ] " })];
-            if t.invalid {
-                spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
-            }
-            spans.push(Span::raw(t.title.clone()));
-            if !t.tags.is_empty() {
-                spans.push(Span::raw(" "));
-            }
-            for tag in &t.tags {
-                spans.push(Span::styled(format!(" #{tag}"), Style::new().fg(Color::Cyan)));
-            }
-            let style = if t.completed { Style::new().fg(Color::DarkGray) } else { Style::new() };
-            ListItem::new(Line::from(spans)).style(style)
-        })
-        .collect()
+/// Righe della vista task: un'intestazione per gruppo (HIGH, MEDIUM, LOW, COMPLETATI) seguita dai suoi task.
+/// Restituisce anche la riga a cui corrisponde `app.selected`, che conta solo i task.
+fn task_rows(app: &App) -> (Vec<ListItem<'static>>, usize) {
+    let header_style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+    let mut items = Vec::new();
+    let mut selected_row = 0;
+    let mut current_group = None;
+    for (i, t) in app.tasks.iter().enumerate() {
+        let group = if t.completed {
+            "COMPLETATI"
+        } else {
+            t.priority.label()
+        };
+        if current_group != Some(group) {
+            items.push(ListItem::new(Line::from(group).style(header_style)));
+            current_group = Some(group);
+        }
+        if i == app.selected {
+            selected_row = items.len();
+        }
+        items.push(task_item(t));
+    }
+    (items, selected_row)
+}
+
+fn task_item(t: &TaskEntry) -> ListItem<'static> {
+    let mut spans = vec![Span::raw(if t.completed { "[x] " } else { "[ ] " })];
+    if t.invalid {
+        spans.push(Span::styled("⚠ ", Style::new().fg(Color::Yellow)));
+    }
+    spans.push(Span::raw(t.title.clone()));
+    if !t.tags.is_empty() {
+        spans.push(Span::raw(" "));
+    }
+    for tag in &t.tags {
+        spans.push(Span::styled(
+            format!(" #{tag}"),
+            Style::new().fg(Color::Cyan),
+        ));
+    }
+    let style = if t.completed {
+        Style::new().fg(Color::DarkGray)
+    } else {
+        Style::new()
+    };
+    ListItem::new(Line::from(spans)).style(style)
 }
 
 fn status_line(app: &App) -> Line<'static> {
@@ -103,10 +144,10 @@ fn help_line(app: &App) -> Line<'static> {
         (Mode::Confirm { .. }, _) => "y conferma  qualsiasi altro tasto annulla",
         (Mode::Normal, View::Projects) => "↑↓/jk muovi  ⏎ apri  n nuovo  d elimina  q esci",
         (Mode::Normal, View::Tasks { .. }) if app.hide_completed => {
-            "␣ completa  ⏎ apri in Sublime  n nuovo  d elimina  h mostra completati  esc indietro  q esci"
+            "␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h mostra completati  esc indietro  q esci"
         }
         (Mode::Normal, View::Tasks { .. }) => {
-            "␣ completa  ⏎ apri in Sublime  n nuovo  d elimina  h nascondi completati  esc indietro  q esci"
+            "␣ completa  p priorità  ⏎ apri  n nuovo  d elimina  h nascondi completati  esc indietro  q esci"
         }
     };
     Line::from(text).style(Style::new().fg(Color::DarkGray))
@@ -121,12 +162,18 @@ mod tests {
     use ratatui::Terminal;
 
     fn screen(app: &App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
         terminal.draw(|f| render(f, app)).unwrap();
         let buf = terminal.backend().buffer();
         buf.content
             .chunks(buf.area.width as usize)
-            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>().trim_end().to_string())
+            .map(|row| {
+                row.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -175,5 +222,58 @@ mod tests {
         let mut app = app_with(dir.path(), RecordingOpener::default());
         press(&mut app, &[Down, Down, Enter]);
         assert!(screen(&app).contains("Nessun task: premi n per crearne uno"));
+    }
+
+    fn line_of(screen: &str, needle: &str) -> usize {
+        screen
+            .lines()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} non trovato in:\n{screen}"))
+    }
+
+    #[test]
+    fn tasks_are_grouped_under_priority_headers() {
+        let dir = fixture_root();
+        crate::testutil::write(
+            &dir.path().join("General/urgente.md"),
+            "---\ntitle: urgente\npriority: high\n---\n",
+        );
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Enter]);
+        let s = screen(&app);
+        let order = [
+            line_of(&s, "  HIGH"),
+            line_of(&s, "> [ ] urgente"),
+            line_of(&s, "  MEDIUM"),
+            line_of(&s, "  [ ] comprare le crocchette"),
+            line_of(&s, "  [ ] ⚠ rotto"),
+            line_of(&s, "  COMPLETATI"),
+            line_of(&s, "  [x] comprare un gatto"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{s}");
+        assert!(!s.contains("  LOW"), "i gruppi vuoti non compaiono:\n{s}");
+    }
+
+    #[test]
+    fn selection_marker_lands_on_task_rows_not_headers() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Enter, Down, Down]);
+        let s = screen(&app);
+        assert!(s.contains("> [x] comprare un gatto"), "{s}");
+        assert!(
+            !s.contains("> COMPLETATI") && !s.contains("> MEDIUM"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn hidden_completed_hides_their_header_and_help_mentions_p() {
+        let dir = fixture_root();
+        let mut app = app_with(dir.path(), RecordingOpener::default());
+        press(&mut app, &[Enter, Char('h')]);
+        let s = screen(&app);
+        assert!(!s.contains("COMPLETATI"), "{s}");
+        assert!(s.contains("p priorità"), "{s}");
     }
 }

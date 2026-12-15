@@ -215,6 +215,20 @@ impl Store {
         create_unique(project, &slug, &content)
     }
 
+    /// Like `create_task` (no parent), but the task is marked `author: AI` and gets `body`.
+    pub fn create_ai_task(
+        &self,
+        project: &Path,
+        title: &str,
+        today: NaiveDate,
+        body: &str,
+    ) -> Result<PathBuf, StoreError> {
+        let title = title.trim();
+        let slug = task::slugify(title)
+            .ok_or_else(|| StoreError::InvalidName(format!("Invalid title: {title:?}")))?;
+        create_unique(project, &slug, &task::render_ai_task(title, today, body))
+    }
+
     /// Creates `<project>/NOTES/<slug>.md` (creating `NOTES` if missing), with the same naming as
     /// `create_task` and a frontmatter without `completed:`.
     pub fn create_note(
@@ -757,6 +771,31 @@ mod tests {
         let tasks = store.tasks(&general).unwrap();
         let entry = tasks.iter().find(|t| t.path == child).unwrap();
         assert_eq!(entry.depends_on, vec![parent]);
+    }
+
+    #[test]
+    fn create_ai_task_writes_author_and_body() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let general = dir.path().join("General");
+        let path = store
+            .create_ai_task(&general, " Buy cat food ", today(), "Body\n")
+            .unwrap();
+        // `buy-cat-food.md` is free: the fixture's `a.md` has that title but another name.
+        assert_eq!(path, general.join("buy-cat-food.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nauthor: AI\n---\n\nBody\n"), "{text}");
+        let entry = store
+            .tasks(&general)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.path == path)
+            .unwrap();
+        assert_eq!(entry.title, "Buy cat food");
+        assert!(matches!(
+            store.create_ai_task(&general, "!!", today(), ""),
+            Err(StoreError::InvalidName(_))
+        ));
     }
 
     #[test]

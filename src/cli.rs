@@ -18,6 +18,8 @@ usage:
   todos ai status <file> <working|review|failed|none>
                                              sets the task's `status:`
   todos ai report <file>                     appends stdin to the task as \"## AI Report (date)\"
+  todos ai create <project> <title>          creates a task with `author: AI` and stdin as body;
+                                             prints its path
 ";
 
 /// Runs `args` (without the program name) and returns the exit code:
@@ -36,6 +38,7 @@ pub fn run(
         ["ai", "list", project] => list(store, project, out, err),
         ["ai", "status", file, status] => set_status(store, file, status),
         ["ai", "report", file] => report(store, file, today, input),
+        ["ai", "create", project, title] => create(store, project, title, today, input, out),
         _ => {
             let _ = err.write_all(USAGE.as_bytes());
             return 2;
@@ -116,6 +119,24 @@ fn report(store: &Store, file: &str, today: NaiveDate, input: &mut impl Read) ->
         return Err("empty report: write it on stdin".into());
     }
     store.append_report(&path, today, &text)?;
+    Ok(())
+}
+
+fn create(
+    store: &Store,
+    project: &str,
+    title: &str,
+    today: NaiveDate,
+    input: &mut impl Read,
+    out: &mut impl Write,
+) -> CliResult {
+    let project = store
+        .find_project(project)?
+        .ok_or_else(|| format!("no such project: {project:?} (see `todos ai projects`)"))?;
+    let mut body = String::new();
+    input.read_to_string(&mut body)?;
+    let path = store.create_ai_task(&project, title, today, &body)?;
+    writeln!(out, "{}", path.display())?;
     Ok(())
 }
 
@@ -243,6 +264,42 @@ mod tests {
             1
         );
         assert_eq!(fs::read_to_string(&note).unwrap(), "note\n");
+    }
+
+    #[test]
+    fn create_writes_an_ai_authored_task_and_prints_its_path() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let (code, out, err) = cli(
+            root,
+            &["ai", "create", "general", "Add tests"],
+            "Cover the parser.\n",
+        );
+        assert_eq!(code, 0, "{err}");
+        let path = root.join("General/add-tests.md");
+        assert_eq!(out, format!("{}\n", path.display()));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "---\ntitle: Add tests\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n\nCover the parser.\n"
+        );
+        // Without a body.
+        let (code, out, _) = cli(root, &["ai", "create", "General", "Add tests"], "");
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            format!("{}\n", root.join("General/add-tests-2.md").display())
+        );
+    }
+
+    #[test]
+    fn create_rejects_missing_project_and_bad_title() {
+        let dir = fixture_root();
+        let (code, _, err) = cli(dir.path(), &["ai", "create", "Nope", "x"], "");
+        assert_eq!(code, 1);
+        assert!(err.contains("no such project"), "{err}");
+        let (code, _, err) = cli(dir.path(), &["ai", "create", "General", " ?? "], "");
+        assert_eq!(code, 1);
+        assert!(err.contains("Invalid title"), "{err}");
     }
 
     #[test]

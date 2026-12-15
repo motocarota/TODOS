@@ -255,6 +255,21 @@ pub fn render_new(title: &str, created: NaiveDate, parent: Option<&str>) -> Stri
     render_frontmatter(title, created, None, parent, "\n")
 }
 
+/// Content of a task created by an AI agent (`todos ai create`): like `render_new`, plus
+/// `author: AI`, followed by `body` (blank lines around it trimmed; omitted if empty).
+pub fn render_ai_task(title: &str, created: NaiveDate, body: &str) -> String {
+    let mut out = render_new(title, created, None);
+    let close = out.len() - "---\n".len();
+    out.insert_str(close, "author: AI\n");
+    let body = body.trim_start_matches(['\r', '\n']).trim_end();
+    if !body.is_empty() {
+        out.push('\n');
+        out.push_str(body);
+        out.push('\n');
+    }
+    out
+}
+
 /// Content of a newly created note: like a task, but without `completed:` because a note
 /// cannot be completed.
 pub fn render_note(title: &str, created: NaiveDate) -> String {
@@ -676,6 +691,21 @@ mod tests {
             assert_eq!(m.created, Some(d(2026, 12, 10)));
             assert!(!m.completed);
         }
+    }
+
+    #[test]
+    fn render_ai_task_has_author_and_body() {
+        assert_eq!(
+            render_ai_task("Fix bug", d(2026, 12, 10), "Details.\n\nMore.\n\n"),
+            "---\ntitle: Fix bug\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n\nDetails.\n\nMore.\n"
+        );
+        assert_eq!(
+            render_ai_task("Fix bug", d(2026, 12, 10), " \n"),
+            "---\ntitle: Fix bug\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n"
+        );
+        let m = valid(&render_ai_task("a: b", d(2026, 12, 10), "body"));
+        assert_eq!(m.title.as_deref(), Some("a: b"));
+        assert!(!m.completed);
     }
 
     #[test]

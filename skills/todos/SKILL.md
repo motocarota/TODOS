@@ -1,6 +1,6 @@
 ---
 name: todos
-description: Work on the tasks of the TODOS app (~/.TODOS) that are assigned to AI in a project, inside the current repo. Use it when the user writes "/todos XYZ", "work on project XYZ", "do the AI tasks of XYZ" or asks to implement the tasks assigned to AI.
+description: Work on the tasks of the TODOS app (~/.TODOS) that are assigned to AI in a project, inside the current repo, and create new tasks in a project. Use it when the user writes "/todos XYZ", "work on project XYZ", "do the AI tasks of XYZ", asks to implement the tasks assigned to AI, or asks to add/create a task (todo) in a TODOS project.
 argument-hint: <project>
 allowed-tools: Bash(todos ai:*)
 ---
@@ -18,9 +18,13 @@ with the `todos ai …` commands:
 | `todos ai list <project>` | AI queue as YAML: open tasks whose `assigned` contains `AI`, not in `review`, already ordered (requirements first). Fields: `file`, `title`, `priority`, `status`, `depends_on`, `blocked_by` |
 | `todos ai status <file> working\|review\|failed` | updates `status:` (the TUI shows it next to the assignee: `(working)`, `(ready)`, `(failed)`) |
 | `todos ai report <file>` | appends stdin to the end of the task under `## AI Report (date)` |
+| `todos ai create <project> <title>` | creates a new task with `author: AI` in the frontmatter and stdin as its body; prints the new file's path |
 
 If `todos` is not on the PATH, stop and tell the user to install it with
 `cargo install --path .` from the TODOS app repository.
+
+If the user asks to **create** tasks (not to work on the queue), go straight to
+[Creating tasks](#creating-tasks).
 
 ## 1. Find the queue
 
@@ -82,13 +86,34 @@ Commands run and their result.
 EOF
 ```
 
+## Creating tasks
+
+Create a task only when the user asks for it, or after their OK on follow-up tasks you propose
+(see [End](#5-end)). Project = the one the user names, otherwise `$ARGUMENTS`, otherwise the
+name of the current directory; check it with `todos ai projects`.
+
+```sh
+todos ai create "<project>" "<title>" <<'EOF'
+What to do and why, acceptance criteria, relevant files or links.
+EOF
+```
+
+- Title: short and imperative (it also becomes the file name).
+- Body: in the user's language, self-contained, so that whoever picks the task up (you in a
+  later run, or a person) doesn't need this conversation. Always pipe a body (at least one
+  line): without stdin the command waits for input.
+- The command sets `author: AI` by itself. Don't assign the task, don't set priority, tags or
+  `depends_on`: the user does that in the TUI. If it matters, suggest them in the body or in
+  your reply.
+- Reply with the created file's path(s).
+
 ## Rules
 
 - Work **only** on the tasks returned by `todos ai list` and confirmed.
 - Never write `completed:`: completing the task is the user's approval.
 - Never edit the frontmatter by hand (neither `assigned`, `priority`, `title`, `tags`,
   `depends_on`): use only `todos ai status` and `todos ai report`. The task body is changed
-  only with `todos ai report`.
+  only with `todos ai report`. Never create task files by hand: use `todos ai create`.
 - No `git push`, merge, rebase or branch switches.
 - Every task you put in `working` must end up in `review` or `failed` before you
   stop, even if you interrupt the run.
@@ -96,5 +121,7 @@ EOF
 ## 5. End
 
 Summary per task: `review` (with the commit hash), `failed` (with reason and stash) or skipped
-(with reason). Remind the user that tasks marked `(ready)` are approved in the TUI with
+(with reason). If the work revealed follow-up work (the "Missing parts" of the reports, bugs
+found along the way), list it and offer to create it as new tasks; create them only after the
+user's OK. Remind the user that tasks marked `(ready)` are approved in the TUI with
 `space`.

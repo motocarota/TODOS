@@ -18,7 +18,7 @@ with the `todos ai …` commands:
 | `todos ai list <project>` | AI queue as YAML: open tasks whose `assigned` contains `AI`, not in `review`, already ordered (requirements first). Fields: `file`, `title`, `priority`, `status`, `depends_on`, `blocked_by` |
 | `todos ai status <file> working\|review\|failed` | updates `status:` (the TUI shows it next to the assignee: `(working)`, `(ready)`, `(failed)`) |
 | `todos ai report <file>` | appends stdin to the end of the task under `## AI Report (date)` |
-| `todos ai create <project> <title>` | creates a new task with `author: AI` in the frontmatter and stdin as its body; prints the new file's path |
+| `todos ai create <project> <title> [--description <text>] [--parent <file>]` | creates a new task with `author: AI` in the frontmatter; the description becomes its body; `--parent` (path or file name in the project) makes it a child of that task. Prints the new file's path |
 
 If `todos` is not on the PATH, stop and tell the user to install it with
 `cargo install --path .` from the TODOS app repository.
@@ -93,18 +93,26 @@ Create a task only when the user asks for it, or after their OK on follow-up tas
 name of the current directory; check it with `todos ai projects`.
 
 ```sh
-todos ai create "<project>" "<title>" <<'EOF'
+todos ai create "<project>" "<title>" --description "$(cat <<'EOF'
 What to do and why, acceptance criteria, relevant files or links.
 EOF
+)"
 ```
 
 - Title: short and imperative (it also becomes the file name).
-- Body: in the user's language, self-contained, so that whoever picks the task up (you in a
-  later run, or a person) doesn't need this conversation. Always pipe a body (at least one
-  line): without stdin the command waits for input.
-- The command sets `author: AI` by itself. Don't assign the task, don't set priority, tags or
-  `depends_on`: the user does that in the TUI. If it matters, suggest them in the body or in
-  your reply.
+- Description (`--description`, optional but recommended): the task body, in the user's
+  language, self-contained, so that whoever picks the task up (you in a later run, or a person)
+  doesn't need this conversation. Multi-line text is fine (use the `$(cat <<'EOF' … EOF)` form
+  above). Use the user's text as is if they dictated it.
+- **Child task** (subtask): add `--parent <file>`, where `<file>` is the parent's path or its
+  file name in the same project (e.g. `--parent fix-login.md`). The child gets
+  `depends_on: ['<parent file>']`, exactly like `N` in the TUI. If the user names the parent by
+  title, find its file with `grep -H '^title:' "${TODOS_DIR:-$HOME/.TODOS}/<project>"/*.md`;
+  if more than one task matches, ask which one. The parent must be a task (not a note) of the
+  same project.
+- The command sets `author: AI` by itself. Don't assign the task, don't set priority or tags:
+  the user does that in the TUI. If it matters, suggest them in the description or in your
+  reply.
 - Reply with the created file's path(s).
 
 ## Rules

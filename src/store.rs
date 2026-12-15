@@ -215,18 +215,21 @@ impl Store {
         create_unique(project, &slug, &content)
     }
 
-    /// Like `create_task` (no parent), but the task is marked `author: AI` and gets `body`.
+    /// Like `create_task`, but the task is marked `author: AI` and gets `body`.
     pub fn create_ai_task(
         &self,
         project: &Path,
         title: &str,
         today: NaiveDate,
+        parent: Option<&Path>,
         body: &str,
     ) -> Result<PathBuf, StoreError> {
         let title = title.trim();
         let slug = task::slugify(title)
             .ok_or_else(|| StoreError::InvalidName(format!("Invalid title: {title:?}")))?;
-        create_unique(project, &slug, &task::render_ai_task(title, today, body))
+        let parent_name = parent.map(file_name);
+        let content = task::render_ai_task(title, today, parent_name.as_deref(), body);
+        create_unique(project, &slug, &content)
     }
 
     /// Creates `<project>/NOTES/<slug>.md` (creating `NOTES` if missing), with the same naming as
@@ -779,7 +782,7 @@ mod tests {
         let store = test_store(dir.path());
         let general = dir.path().join("General");
         let path = store
-            .create_ai_task(&general, " Buy cat food ", today(), "Body\n")
+            .create_ai_task(&general, " Buy cat food ", today(), None, "Body\n")
             .unwrap();
         // `buy-cat-food.md` is free: the fixture's `a.md` has that title but another name.
         assert_eq!(path, general.join("buy-cat-food.md"));
@@ -793,9 +796,16 @@ mod tests {
             .unwrap();
         assert_eq!(entry.title, "Buy cat food");
         assert!(matches!(
-            store.create_ai_task(&general, "!!", today(), ""),
+            store.create_ai_task(&general, "!!", today(), None, ""),
             Err(StoreError::InvalidName(_))
         ));
+        let parent = general.join("a.md");
+        let child = store
+            .create_ai_task(&general, "Child", today(), Some(&parent), "")
+            .unwrap();
+        let tasks = store.tasks(&general).unwrap();
+        let entry = tasks.iter().find(|t| t.path == child).unwrap();
+        assert_eq!(entry.depends_on, vec![parent]);
     }
 
     #[test]

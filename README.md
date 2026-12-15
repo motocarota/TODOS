@@ -201,7 +201,7 @@ With arguments, `todos` runs a command instead of the TUI (same `TODOS_DIR`):
 | `todos ai list <project>` | Print the project's AI queue as YAML (project name is case-insensitive) |
 | `todos ai status <file> <working\|review\|failed\|none>` | Rewrite only the `status:` line (`none` empties it) |
 | `todos ai report <file>` | Append stdin to the task body under `## AI Report (YYYY-MM-DD)` |
-| `todos ai create <project> <title>` | Create a task with `author: AI` in its frontmatter and stdin as its body; print its path |
+| `todos ai create <project> <title> [--description <text>] [--parent <file>]` | Create a task with `author: AI` in its frontmatter and the description as its body; with `--parent` (a path, or a file name in the project) it's a subtask (`depends_on: ['<file>']`, like `N` in the TUI). Print its path |
 
 The AI queue holds the open tasks assigned to `AI` whose status isn't `review` (so `working`
 from an interrupted run and `failed` are retried). Requirements come before the tasks that

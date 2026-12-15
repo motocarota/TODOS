@@ -255,10 +255,11 @@ pub fn render_new(title: &str, created: NaiveDate, parent: Option<&str>) -> Stri
     render_frontmatter(title, created, None, parent, "\n")
 }
 
-/// Content of a task created by an AI agent (`todos ai create`): like `render_new`, plus
-/// `author: AI`, followed by `body` (blank lines around it trimmed; omitted if empty).
-pub fn render_ai_task(title: &str, created: NaiveDate, body: &str) -> String {
-    let mut out = render_new(title, created, None);
+/// Content of a task created by an AI agent (`todos ai create`): like `render_new` (subtask of
+/// `parent` if given), plus `author: AI`, followed by `body` (blank lines around it trimmed;
+/// omitted if empty).
+pub fn render_ai_task(title: &str, created: NaiveDate, parent: Option<&str>, body: &str) -> String {
+    let mut out = render_new(title, created, parent);
     let close = out.len() - "---\n".len();
     out.insert_str(close, "author: AI\n");
     let body = body.trim_start_matches(['\r', '\n']).trim_end();
@@ -696,16 +697,20 @@ mod tests {
     #[test]
     fn render_ai_task_has_author_and_body() {
         assert_eq!(
-            render_ai_task("Fix bug", d(2026, 12, 10), "Details.\n\nMore.\n\n"),
+            render_ai_task("Fix bug", d(2026, 12, 10), None, "Details.\n\nMore.\n\n"),
             "---\ntitle: Fix bug\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n\nDetails.\n\nMore.\n"
         );
         assert_eq!(
-            render_ai_task("Fix bug", d(2026, 12, 10), " \n"),
+            render_ai_task("Fix bug", d(2026, 12, 10), None, " \n"),
             "---\ntitle: Fix bug\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n"
         );
-        let m = valid(&render_ai_task("a: b", d(2026, 12, 10), "body"));
+        let m = valid(&render_ai_task("a: b", d(2026, 12, 10), None, "body"));
         assert_eq!(m.title.as_deref(), Some("a: b"));
         assert!(!m.completed);
+        assert_eq!(
+            render_ai_task("Child", d(2026, 12, 10), Some("it's.md"), ""),
+            "---\ntitle: Child\ncreated: 2026-12-10\ncompleted:\ntags: []\ndepends_on: ['it''s.md']\nauthor: AI\n---\n"
+        );
     }
 
     #[test]

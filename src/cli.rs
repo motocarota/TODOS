@@ -2,7 +2,7 @@
 //! skill) to read the AI queue and record status and reports in the task files.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use serde_yaml_ng::{Mapping, Value};
@@ -18,8 +18,10 @@ usage:
   todos ai status <file> <working|review|failed|none>
                                              sets the task's `status:`
   todos ai report <file>                     appends stdin to the task as \"## AI Report (date)\"
-  todos ai create <project> <title>          creates a task with `author: AI` and stdin as body;
-                                             prints its path
+  todos ai create <project> <title> [--description <text>] [--parent <file>]
+                                             creates a task with `author: AI` (a subtask of
+                                             <file>, a path or a file name in <project>,
+                                             with --parent); prints its path
 ";
 
 /// Runs `args` (without the program name) and returns the exit code:
@@ -38,7 +40,13 @@ pub fn run(
         ["ai", "list", project] => list(store, project, out, err),
         ["ai", "status", file, status] => set_status(store, file, status),
         ["ai", "report", file] => report(store, file, today, input),
-        ["ai", "create", project, title] => create(store, project, title, today, input, out),
+        ["ai", "create", project, title, opts @ ..] => match CreateOpts::parse(opts) {
+            Some(opts) => create(store, project, title, &opts, today, out),
+            None => {
+                let _ = err.write_all(USAGE.as_bytes());
+                return 2;
+            }
+        },
         _ => {
             let _ = err.write_all(USAGE.as_bytes());
             return 2;
@@ -122,22 +130,74 @@ fn report(store: &Store, file: &str, today: NaiveDate, input: &mut impl Read) ->
     Ok(())
 }
 
+/// Options of `todos ai create`, each at most once.
+#[derive(Default)]
+struct CreateOpts<'a> {
+    description: Option<&'a str>,
+    parent: Option<&'a str>,
+}
+
+impl<'a> CreateOpts<'a> {
+    /// `None` on an unknown option, a missing value or a repeated option.
+    fn parse(mut args: &[&'a str]) -> Option<Self> {
+        let mut opts = Self::default();
+        while let [flag, value, rest @ ..] = args {
+            let slot = match *flag {
+                "--description" => &mut opts.description,
+                "--parent" => &mut opts.parent,
+                _ => return None,
+            };
+            if slot.replace(value).is_some() {
+                return None;
+            }
+            args = rest;
+        }
+        args.is_empty().then_some(opts)
+    }
+}
+
 fn create(
     store: &Store,
     project: &str,
     title: &str,
+    opts: &CreateOpts,
     today: NaiveDate,
-    input: &mut impl Read,
     out: &mut impl Write,
 ) -> CliResult {
     let project = store
         .find_project(project)?
         .ok_or_else(|| format!("no such project: {project:?} (see `todos ai projects`)"))?;
-    let mut body = String::new();
-    input.read_to_string(&mut body)?;
-    let path = store.create_ai_task(&project, title, today, &body)?;
+    let parent = opts
+        .parent
+        .map(|p| parent_task(store, &project, p))
+        .transpose()?;
+    let body = opts.description.unwrap_or_default();
+    let path = store.create_ai_task(&project, title, today, parent.as_deref(), body)?;
     writeln!(out, "{}", path.display())?;
     Ok(())
+}
+
+/// The parent task: `parent` is a path, or a bare file name inside `project`. It must be a task
+/// of the same project, since `depends_on` holds only its file name.
+fn parent_task(store: &Store, project: &Path, parent: &str) -> Result<PathBuf, String> {
+    let given = Path::new(parent);
+    let candidate = if given.components().count() == 1 {
+        project.join(given)
+    } else {
+        given.to_path_buf()
+    };
+    let invalid = |why: String| format!("invalid parent {parent:?}: {why}");
+    let path = store
+        .task_file(&candidate)
+        .map_err(|e| invalid(e.to_string()))?;
+    let project = std::fs::canonicalize(project).map_err(|e| invalid(e.to_string()))?;
+    if path.parent() != Some(project.as_path()) {
+        return Err(invalid(format!(
+            "not a task of project {}",
+            file_name(&project)
+        )));
+    }
+    Ok(path)
 }
 
 fn file_name(path: &Path) -> String {
@@ -270,36 +330,103 @@ mod tests {
     fn create_writes_an_ai_authored_task_and_prints_its_path() {
         let dir = fixture_root();
         let root = dir.path();
+        // stdin is never read: the description comes only from `--description`.
         let (code, out, err) = cli(
             root,
-            &["ai", "create", "general", "Add tests"],
-            "Cover the parser.\n",
+            &[
+                "ai",
+                "create",
+                "general",
+                "Add tests",
+                "--description",
+                "Cover the parser.\n\nEdge cases too.",
+            ],
+            "ignored",
         );
         assert_eq!(code, 0, "{err}");
         let path = root.join("General/add-tests.md");
         assert_eq!(out, format!("{}\n", path.display()));
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "---\ntitle: Add tests\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n\nCover the parser.\n"
+            "---\ntitle: Add tests\ncreated: 2026-12-10\ncompleted:\ntags: []\nauthor: AI\n---\n\nCover the parser.\n\nEdge cases too.\n"
         );
-        // Without a body.
+        // Without a description.
         let (code, out, _) = cli(root, &["ai", "create", "General", "Add tests"], "");
         assert_eq!(code, 0);
-        assert_eq!(
-            out,
-            format!("{}\n", root.join("General/add-tests-2.md").display())
-        );
+        let second = root.join("General/add-tests-2.md");
+        assert_eq!(out, format!("{}\n", second.display()));
+        assert!(fs::read_to_string(&second)
+            .unwrap()
+            .ends_with("author: AI\n---\n"));
     }
 
     #[test]
-    fn create_rejects_missing_project_and_bad_title() {
+    fn create_child_task_by_file_name_or_path() {
         let dir = fixture_root();
-        let (code, _, err) = cli(dir.path(), &["ai", "create", "Nope", "x"], "");
+        let root = dir.path();
+        let a = root.join("General/a.md");
+        let by_path = [
+            "ai",
+            "create",
+            "General",
+            "Child one",
+            "--parent",
+            a.to_str().unwrap(),
+        ];
+        let by_name = [
+            "ai",
+            "create",
+            "General",
+            "Child two",
+            "--description",
+            "d",
+            "--parent",
+            "a.md",
+        ];
+        for (args, file) in [
+            (&by_path[..], "child-one.md"),
+            (&by_name[..], "child-two.md"),
+        ] {
+            let (code, _, err) = cli(root, args, "");
+            assert_eq!(code, 0, "{err}");
+            let text = fs::read_to_string(root.join("General").join(file)).unwrap();
+            assert!(
+                text.contains("\ndepends_on: ['a.md']\nauthor: AI\n"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_rejects_bad_project_title_parent_and_options() {
+        let dir = fixture_root();
+        let root = dir.path();
+        write(&root.join("General/NOTES/n.md"), "note\n");
+        let (code, _, err) = cli(root, &["ai", "create", "Nope", "x"], "");
         assert_eq!(code, 1);
         assert!(err.contains("no such project"), "{err}");
-        let (code, _, err) = cli(dir.path(), &["ai", "create", "General", " ?? "], "");
+        let (code, _, err) = cli(root, &["ai", "create", "General", " ?? "], "");
         assert_eq!(code, 1);
         assert!(err.contains("Invalid title"), "{err}");
+        let milk = root.join("Shopping/milk.md");
+        let note = root.join("General/NOTES/n.md");
+        for parent in ["missing.md", milk.to_str().unwrap(), note.to_str().unwrap()] {
+            let (code, _, err) = cli(
+                root,
+                &["ai", "create", "General", "x", "--parent", parent],
+                "",
+            );
+            assert_eq!(code, 1, "parent {parent}");
+            assert!(err.contains("parent"), "{err}");
+        }
+        assert!(!root.join("General/x.md").exists());
+        for args in [
+            &["ai", "create", "General", "x", "--parent"][..],
+            &["ai", "create", "General", "x", "--nope", "1"],
+            &["ai", "create", "General"],
+        ] {
+            assert_eq!(cli(root, args, "").0, 2, "{args:?}");
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub enum Priority {
 
 impl Priority {
     /// Reads a value like `high`/`HIGH`/` Low `; any other value = `None`.
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "high" => Some(Self::High),
             "medium" => Some(Self::Medium),
@@ -425,11 +425,49 @@ pub fn append_report(content: &str, date: NaiveDate, text: &str) -> String {
     out
 }
 
+/// Replaces the body (everything after the frontmatter) with `body` (blank lines around it
+/// trimmed), separated from the frontmatter by a blank line; an empty `body` leaves only the
+/// frontmatter. Without frontmatter the whole content is replaced (a leading BOM is kept).
+/// Line endings follow the file's.
+pub fn replace_body(content: &str, body: &str) -> String {
+    let eol = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let bom = bom_len(content);
+    let head_end = match locate_frontmatter(content) {
+        Some(fm) => {
+            let close = &content[fm.close_start..];
+            fm.close_start + close.find('\n').map_or(close.len(), |i| i + 1)
+        }
+        None => bom,
+    };
+    let mut out = content[..head_end].to_string();
+    let has_frontmatter = head_end > bom;
+    if has_frontmatter && !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    let body = body.trim_start_matches(['\r', '\n']).trim_end();
+    if !body.is_empty() {
+        if has_frontmatter {
+            out.push_str(eol);
+        }
+        for line in body.lines() {
+            out.push_str(line);
+            out.push_str(eol);
+        }
+    }
+    out
+}
+
 /// Frontmatter field holding a list of strings, rewritable by the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListField {
     Tags,
     Assigned,
+    /// `depends_on`: file names of required tasks in the same project.
+    DependsOn,
 }
 
 impl ListField {
@@ -437,6 +475,7 @@ impl ListField {
         match self {
             Self::Tags => "tags",
             Self::Assigned => "assigned",
+            Self::DependsOn => "depends_on",
         }
     }
 
@@ -444,6 +483,7 @@ impl ListField {
         match self {
             Self::Tags => &meta.tags,
             Self::Assigned => &meta.assigned,
+            Self::DependsOn => &meta.depends_on,
         }
     }
 }
@@ -485,6 +525,10 @@ fn list_rewritable(content: &str, key: &str) -> bool {
     else {
         return true;
     };
+    // The legacy `depends on` spelling would stay behind next to the rewritten `depends_on`.
+    if key == "depends_on" && map.contains_key("depends on") {
+        return false;
+    }
     match map.get(key) {
         None | Some(Value::Null | Value::String(_)) => true,
         Some(Value::Sequence(items)) => items.iter().all(|v| match v {
@@ -1132,6 +1176,63 @@ mod tests {
         assert_eq!(
             append_report("", d(2026, 12, 10), "ok"),
             "## AI Report (2026-12-10)\n\nok\n"
+        );
+    }
+
+    #[test]
+    fn replace_body_keeps_the_frontmatter_byte_for_byte() {
+        let fm = "---\ntitle: x\nweird:   'kept'\n---\n";
+        assert_eq!(
+            replace_body(
+                &format!("{fm}\nold\n\n## AI Report (2026-01-01)\n\nr\n"),
+                "\n\nnew\n\nbody\n\n"
+            ),
+            format!("{fm}\nnew\n\nbody\n")
+        );
+        assert_eq!(replace_body(&format!("{fm}old\n"), " \n"), fm);
+        // Closing fence at the end of the file without a newline.
+        assert_eq!(replace_body("---\na: 1\n---", "b"), "---\na: 1\n---\n\nb\n");
+        // Invalid YAML is left alone: only the body changes.
+        assert_eq!(
+            replace_body("---\ntitle: [x\n---\nold\n", "new"),
+            "---\ntitle: [x\n---\n\nnew\n"
+        );
+    }
+
+    #[test]
+    fn replace_body_keeps_crlf_and_works_without_frontmatter() {
+        assert_eq!(
+            replace_body("---\r\na: 1\r\n---\r\nold\r\n", "x\ny"),
+            "---\r\na: 1\r\n---\r\n\r\nx\r\ny\r\n"
+        );
+        assert_eq!(replace_body("old\n", "new"), "new\n");
+        assert_eq!(replace_body("\u{feff}old\n", "new"), "\u{feff}new\n");
+        assert_eq!(replace_body("", ""), "");
+    }
+
+    #[test]
+    fn set_list_depends_on_refuses_the_legacy_spelling() {
+        let deps = vec!["a.md".to_string(), "b c.md".to_string()];
+        assert_eq!(
+            set_list(
+                "---\ntitle: x\n---\n",
+                ListField::DependsOn,
+                &deps,
+                "f",
+                d(2026, 1, 1)
+            )
+            .unwrap(),
+            "---\ntitle: x\ndepends_on: ['a.md', 'b c.md']\n---\n"
+        );
+        assert_eq!(
+            set_list(
+                "---\ndepends on: [a.md]\n---\n",
+                ListField::DependsOn,
+                &deps,
+                "f",
+                d(2026, 1, 1)
+            ),
+            Err(EditError::UnsafeEdit)
         );
     }
 }

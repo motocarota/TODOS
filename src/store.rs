@@ -318,6 +318,25 @@ impl Store {
         })
     }
 
+    /// Rewrites the `field` list with `items` (a single-line list), with an atomic write.
+    pub fn set_list(
+        &self,
+        path: &Path,
+        field: ListField,
+        items: &[String],
+    ) -> Result<(), StoreError> {
+        self.edit(path, |content, title, created| {
+            task::set_list(content, field, items, title, created)
+        })
+    }
+
+    /// Replaces the task body (everything after the frontmatter) with `body`, with an atomic
+    /// write. The frontmatter is left byte for byte.
+    pub fn replace_body(&self, path: &Path, body: &str) -> Result<(), StoreError> {
+        let content = fs::read_to_string(path).map_err(io_err(path))?;
+        write_atomic(path, &task::replace_body(&content, body))
+    }
+
     /// Sets or clears `status:` by editing only that line, with an atomic write.
     pub fn set_status(&self, path: &Path, status: Option<Status>) -> Result<(), StoreError> {
         self.edit(path, |content, title, created| {
@@ -1244,6 +1263,26 @@ mod tests {
             content.ends_with("---\n\n## AI Report (2026-12-10)\n\ndone\n"),
             "{content}"
         );
+    }
+
+    #[test]
+    fn set_list_and_replace_body_write_the_file() {
+        let dir = fixture_root();
+        let store = test_store(dir.path());
+        let a = dir.path().join("General/a.md");
+        store
+            .set_list(&a, ListField::Tags, &["x".into(), "y z".into()])
+            .unwrap();
+        store.replace_body(&a, "new body").unwrap();
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntitle: buy cat food\ncreated: 2026-01-01\ncompleted:\ntags: [x, 'y z']\n---\n\nnew body\n"
+        );
+        let broken = dir.path().join("General/broken.md");
+        assert!(matches!(
+            store.set_list(&broken, ListField::Tags, &[]),
+            Err(StoreError::Edit(task::EditError::InvalidFrontmatter))
+        ));
     }
 
     #[test]

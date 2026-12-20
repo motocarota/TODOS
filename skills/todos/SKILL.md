@@ -1,6 +1,6 @@
 ---
 name: todos
-description: Work on the tasks of the TODOS app (~/.TODOS) that are assigned to AI in a project, inside the current repo, and create new tasks in a project. Use it when the user writes "/todos XYZ", "work on project XYZ", "do the AI tasks of XYZ", asks to implement the tasks assigned to AI, or asks to add/create a task (todo) in a TODOS project.
+description: Work on the tasks of the TODOS app (~/.TODOS) that are assigned to AI in a project, inside the current repo, and create or edit tasks in a project. Use it when the user writes "/todos XYZ", "work on project XYZ", "do the AI tasks of XYZ", asks to implement the tasks assigned to AI, asks to add/create a task (todo) in a TODOS project, or asks to change a task's text, title, priority, tags, assignees or dependencies.
 argument-hint: <project>
 allowed-tools: Bash(todos ai:*)
 ---
@@ -19,12 +19,14 @@ with the `todos ai …` commands:
 | `todos ai status <file> working\|review\|failed` | updates `status:` (the TUI shows it next to the assignee: `(working)`, `(ready)`, `(failed)`) |
 | `todos ai report <file>` | appends stdin to the end of the task under `## AI Report (date)` |
 | `todos ai create <project> <title> [--description <text>] [--parent <file>]` | creates a new task with `author: AI` in the frontmatter; the description becomes its body; `--parent` (path or file name in the project) makes it a child of that task. Prints the new file's path |
+| `todos ai body <file>` | replaces the whole body (everything after the frontmatter) with stdin; the frontmatter is untouched |
+| `todos ai set <file> <field> <value>` | rewrites one frontmatter field: `title`, `priority` (`high`\|`medium`\|`low`), `status`, `tags`, `assigned`, `depends_on`. Lists are comma-separated (`""` empties them) and **replace** the current value; `depends_on` takes file names of tasks in the same project |
 
 If `todos` is not on the PATH, stop and tell the user to install it with
 `cargo install --path .` from the TODOS app repository.
 
 If the user asks to **create** tasks (not to work on the queue), go straight to
-[Creating tasks](#creating-tasks).
+[Creating tasks](#creating-tasks); to **edit** existing tasks, to [Editing tasks](#editing-tasks).
 
 ## 1. Find the queue
 
@@ -115,13 +117,51 @@ EOF
   reply.
 - Reply with the created file's path(s).
 
+## Editing tasks
+
+Edit a task only when the user asks for it (or after their OK on a change you propose).
+Find the file like a parent in [Creating tasks](#creating-tasks) (by title with `grep -H '^title:'`;
+ask if more than one matches), and **Read it first**.
+
+- **Body** (the specification): write the complete new body, not a diff. Keep what the user
+  didn't ask to change, in particular the previous `## AI Report (…)` sections: they are the
+  history of the attempts.
+
+  ```sh
+  todos ai body "<file>" <<'EOF'
+  The new body, in the user's language.
+
+  ## AI Report (2026-12-15)
+  …previous reports kept as they were…
+  EOF
+  ```
+
+- **Frontmatter**: one `todos ai set` per field.
+
+  ```sh
+  todos ai set "<file>" title "Shorter title"
+  todos ai set "<file>" priority high
+  todos ai set "<file>" tags "backend, urgent"     # replaces the whole list
+  todos ai set "<file>" assigned "AI, alice"
+  todos ai set "<file>" depends_on "a.md, b.md"    # "" removes all dependencies
+  ```
+
+  To add or remove a single item of a list, read the current value from the file and pass the
+  full new list. The title changes but the file name doesn't, so `depends_on` references stay
+  valid. `completed` can't be set (completing is the user's approval), nor `created`/`author`.
+- If a command fails with `invalid YAML` or `can't edit … without risking corrupting the file`,
+  don't fix the file by hand: tell the user to fix the frontmatter.
+- Reply with what you changed, per file.
+
 ## Rules
 
 - Work **only** on the tasks returned by `todos ai list` and confirmed.
 - Never write `completed:`: completing the task is the user's approval.
-- Never edit the frontmatter by hand (neither `assigned`, `priority`, `title`, `tags`,
-  `depends_on`): use only `todos ai status` and `todos ai report`. The task body is changed
-  only with `todos ai report`. Never create task files by hand: use `todos ai create`.
+- Never edit task files by hand (neither the frontmatter nor the body): use only the
+  `todos ai …` commands. Never create task files by hand: use `todos ai create`.
+- While working on the queue, record your work only with `todos ai status` and
+  `todos ai report`: don't rewrite the body, title, priority, assignees or dependencies of the
+  tasks you are implementing. `todos ai body`/`set` are for edits the user asked for.
 - No `git push`, merge, rebase or branch switches.
 - Every task you put in `working` must end up in `review` or `failed` before you
   stop, even if you interrupt the run.

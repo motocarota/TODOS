@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::store::{AiTask, Store};
-use crate::task::Status;
+use crate::task::{ListField, Priority, Status};
 
 pub const USAGE: &str = "\
 usage:
@@ -18,6 +18,13 @@ usage:
   todos ai status <file> <working|review|failed|none>
                                              sets the task's `status:`
   todos ai report <file>                     appends stdin to the task as \"## AI Report (date)\"
+  todos ai body <file>                       replaces the task body (after the frontmatter)
+                                             with stdin
+  todos ai set <file> <field> <value>        sets a frontmatter field: title, priority
+                                             (high|medium|low), status (as above), tags,
+                                             assigned, depends_on (comma-separated lists,
+                                             \"\" = empty; depends_on takes file names of
+                                             tasks in the same project)
   todos ai create <project> <title> [--description <text>] [--parent <file>]
                                              creates a task with `author: AI` (a subtask of
                                              <file>, a path or a file name in <project>,
@@ -40,6 +47,8 @@ pub fn run(
         ["ai", "list", project] => list(store, project, out, err),
         ["ai", "status", file, status] => set_status(store, file, status),
         ["ai", "report", file] => report(store, file, today, input),
+        ["ai", "body", file] => body(store, file, input),
+        ["ai", "set", file, field, value] => set_field(store, file, field, value),
         ["ai", "create", project, title, opts @ ..] => match CreateOpts::parse(opts) {
             Some(opts) => create(store, project, title, &opts, today, out),
             None => {
@@ -130,6 +139,67 @@ fn report(store: &Store, file: &str, today: NaiveDate, input: &mut impl Read) ->
     Ok(())
 }
 
+fn body(store: &Store, file: &str, input: &mut impl Read) -> CliResult {
+    let path = store.task_file(Path::new(file))?;
+    let mut text = String::new();
+    input.read_to_string(&mut text)?;
+    if text.trim().is_empty() {
+        return Err("empty body: write the new body on stdin".into());
+    }
+    store.replace_body(&path, &text)?;
+    Ok(())
+}
+
+fn set_field(store: &Store, file: &str, field: &str, value: &str) -> CliResult {
+    let path = store.task_file(Path::new(file))?;
+    let list = |value: &str| -> Vec<String> {
+        let mut items: Vec<String> = Vec::new();
+        for item in value.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            if !items.iter().any(|i| i.eq_ignore_ascii_case(item)) {
+                items.push(item.to_string());
+            }
+        }
+        items
+    };
+    match field.trim().to_ascii_lowercase().as_str() {
+        "title" => store.set_title(&path, value)?,
+        "priority" => {
+            let priority = Priority::parse(value)
+                .ok_or_else(|| format!("invalid priority: {value:?} (high, medium or low)"))?;
+            store.set_priority(&path, priority)?;
+        }
+        "status" => return set_status(store, file, value),
+        "tags" => store.set_list(&path, ListField::Tags, &list(value))?,
+        "assigned" => store.set_list(&path, ListField::Assigned, &list(value))?,
+        "depends_on" | "depends-on" => {
+            let project = path.parent().ok_or("task without a project")?;
+            let mut deps = Vec::new();
+            for name in list(value) {
+                let dep = project_task(store, project, &name, "dependency")?;
+                if dep == path {
+                    return Err(format!(
+                        "invalid dependency {name:?}: a task can't depend on itself"
+                    )
+                    .into());
+                }
+                deps.push(file_name(&dep));
+            }
+            store.set_list(&path, ListField::DependsOn, &deps)?;
+        }
+        "completed" => return Err(
+            "`completed` is not editable from `todos ai`: completing a task is the user's approval"
+                .into(),
+        ),
+        _ => {
+            return Err(format!(
+                "unknown field: {field:?} (title, priority, status, tags, assigned, depends_on)"
+            )
+            .into())
+        }
+    }
+    Ok(())
+}
+
 /// Options of `todos ai create`, each at most once.
 #[derive(Default)]
 struct CreateOpts<'a> {
@@ -169,7 +239,7 @@ fn create(
         .ok_or_else(|| format!("no such project: {project:?} (see `todos ai projects`)"))?;
     let parent = opts
         .parent
-        .map(|p| parent_task(store, &project, p))
+        .map(|p| project_task(store, &project, p, "parent"))
         .transpose()?;
     let body = opts.description.unwrap_or_default();
     let path = store.create_ai_task(&project, title, today, parent.as_deref(), body)?;
@@ -177,16 +247,17 @@ fn create(
     Ok(())
 }
 
-/// The parent task: `parent` is a path, or a bare file name inside `project`. It must be a task
-/// of the same project, since `depends_on` holds only its file name.
-fn parent_task(store: &Store, project: &Path, parent: &str) -> Result<PathBuf, String> {
-    let given = Path::new(parent);
+/// A task referenced by another one (`what`: "parent", "dependency"): `name` is a path, or a
+/// bare file name inside `project`. It must be a task of the same project, since `depends_on`
+/// holds only its file name.
+fn project_task(store: &Store, project: &Path, name: &str, what: &str) -> Result<PathBuf, String> {
+    let given = Path::new(name);
     let candidate = if given.components().count() == 1 {
         project.join(given)
     } else {
         given.to_path_buf()
     };
-    let invalid = |why: String| format!("invalid parent {parent:?}: {why}");
+    let invalid = |why: String| format!("invalid {what} {name:?}: {why}");
     let path = store
         .task_file(&candidate)
         .map_err(|e| invalid(e.to_string()))?;
@@ -427,6 +498,88 @@ mod tests {
         ] {
             assert_eq!(cli(root, args, "").0, 2, "{args:?}");
         }
+    }
+
+    #[test]
+    fn body_replaces_only_the_body() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let a = root.join("General/a.md");
+        let a_str = a.to_str().unwrap();
+        assert_eq!(cli(root, &["ai", "report", a_str], "old report").0, 0);
+        let (code, _, err) = cli(root, &["ai", "body", a_str], "New spec.\n\n- item\n");
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntitle: buy cat food\ncreated: 2026-01-01\ncompleted:\ntags: [cat]\n---\n\nNew spec.\n\n- item\n"
+        );
+        let before = fs::read_to_string(&a).unwrap();
+        let (code, _, err) = cli(root, &["ai", "body", a_str], " \n");
+        assert_eq!(code, 1);
+        assert!(err.contains("empty body"), "{err}");
+        assert_eq!(fs::read_to_string(&a).unwrap(), before);
+    }
+
+    #[test]
+    fn set_edits_frontmatter_fields() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let a = root.join("General/a.md");
+        let a_str = a.to_str().unwrap();
+        for (field, value) in [
+            ("title", "buy dog food"),
+            ("priority", "HIGH"),
+            ("status", "working"),
+            ("tags", "pets, urgent, Pets,"),
+            ("assigned", "AI,alice"),
+            ("depends_on", "b.md"),
+        ] {
+            let (code, _, err) = cli(root, &["ai", "set", a_str, field, value], "");
+            assert_eq!(code, 0, "{field}: {err}");
+        }
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntitle: buy dog food\ncreated: 2026-01-01\ncompleted:\ntags: [pets, urgent]\npriority: high\nstatus: working\nassigned: [AI, alice]\ndepends_on: ['b.md']\n---\n"
+        );
+        // An empty value clears a list.
+        assert_eq!(cli(root, &["ai", "set", a_str, "depends_on", ""], "").0, 0);
+        assert!(fs::read_to_string(&a)
+            .unwrap()
+            .contains("\ndepends_on: []\n"));
+    }
+
+    #[test]
+    fn set_rejects_bad_fields_and_values() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let a = root.join("General/a.md");
+        let a_str = a.to_str().unwrap();
+        let milk = root.join("Shopping/milk.md");
+        let before = fs::read_to_string(&a).unwrap();
+        for (field, value, msg) in [
+            ("completed", "2026-12-10", "user's approval"),
+            ("nope", "x", "unknown field"),
+            ("priority", "urgent", "invalid priority"),
+            ("status", "done", "invalid status"),
+            ("title", "  ", "can't be empty"),
+            ("depends_on", "missing.md", "invalid dependency"),
+            ("depends_on", milk.to_str().unwrap(), "invalid dependency"),
+            ("depends_on", "a.md", "itself"),
+        ] {
+            let (code, _, err) = cli(root, &["ai", "set", a_str, field, value], "");
+            assert_eq!(code, 1, "{field} {value}");
+            assert!(err.contains(msg), "{field} {value}: {err}");
+        }
+        assert_eq!(fs::read_to_string(&a).unwrap(), before);
+        let broken = root.join("General/broken.md");
+        let (code, _, err) = cli(
+            root,
+            &["ai", "set", broken.to_str().unwrap(), "tags", "x"],
+            "",
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("invalid YAML"), "{err}");
+        assert_eq!(cli(root, &["ai", "set", a_str, "tags"], "").0, 2);
     }
 
     #[test]
